@@ -11,6 +11,27 @@ from models import ModelFactory, DecisionTreeModel, SVMModel, MLPModel
 from evaluation import ModelEvaluator
 from visualization import Visualizer
 
+RANDOM_STATE = 42
+
+
+def set_global_random_seed(seed=42):
+    np.random.seed(seed)
+    import random
+    random.seed(seed)
+    
+    try:
+        import torch
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
+            torch.backends.cudnn.deterministic = True
+            torch.backends.cudnn.benchmark = False
+    except ImportError:
+        pass
+    
+    print(f"[全局配置] 随机种子已固定为: {seed}")
+    return seed
+
 
 def generate_sample_data(n_samples=10000, random_state=42):
     np.random.seed(random_state)
@@ -45,22 +66,32 @@ def generate_sample_data(n_samples=10000, random_state=42):
     return df
 
 
-def load_and_preprocess_data(data_path):
-    preprocessor = DataPreprocessor()
+def load_data(data_path):
+    preprocessor = DataPreprocessor(random_state=RANDOM_STATE)
     df = preprocessor.load_data(data_path)
     
-    print(f"\n    Original columns: {df.columns.tolist()}")
-    print(f"    Original data shape: {df.shape}")
+    print(f"\n    [数据加载] 原始列名: {df.columns.tolist()}")
+    print(f"    [数据加载] 原始形状: {df.shape}")
     
     drop_columns = ['RowNumber', 'CustomerId', 'Surname', 'EB']
     existing_drop = [col for col in drop_columns if col in df.columns]
-    df = df.drop(columns=existing_drop, errors='ignore')
     
-    print(f"    After dropping irrelevant columns: {df.shape}")
-    print(f"    Target column 'Exited' distribution:")
-    print(f"        Not Churn (0): {df['Exited'].value_counts().get(0, 0)} samples")
-    print(f"        Churn (1): {df['Exited'].value_counts().get(1, 0)} samples")
-    print(f"        Churn rate: {df['Exited'].mean()*100:.2f}%")
+    if existing_drop:
+        df = df.drop(columns=existing_drop, errors='ignore')
+        print(f"    [数据清洗] 已删除无关列: {existing_drop}")
+    
+    print(f"    [数据清洗] 处理后形状: {df.shape}")
+    
+    if 'Exited' in df.columns:
+        churn_dist = df['Exited'].value_counts()
+        churn_rate = df['Exited'].mean() * 100
+        print(f"\n    [目标分布] Exited列分布:")
+        print(f"        未流失 (0): {churn_dist.get(0, 0)} 样本")
+        print(f"        流失 (1): {churn_dist.get(1, 0)} 样本")
+        print(f"        流失率: {churn_rate:.2f}%")
+        
+        if churn_rate < 10 or churn_rate > 40:
+            print(f"        [警告] 类别分布严重不平衡，建议使用采样策略")
     
     return df
 
@@ -70,57 +101,86 @@ def run_churn_prediction_analysis(
     target_column='Exited',
     use_grid_search=False,
     cv_folds=5,
-    sampling_strategy='combined'
+    sampling_strategy='combined',
+    encoding_method='label',
+    apply_binning=True,
+    binning_strategy='quantile',
+    n_bins=5,
+    test_size=0.2,
+    random_state=RANDOM_STATE
 ):
+    print("\n" + "=" * 70)
+    print("银行客户流失预测分析系统")
+    print(f"全局随机种子: {random_state}")
     print("=" * 70)
-    print("Bank Customer Churn Prediction Analysis System")
-    print("=" * 70)
+    
+    set_global_random_seed(random_state)
     
     if data_path is None:
-        print("\n[1/6] Generating sample data...")
-        df = generate_sample_data(n_samples=10000, random_state=42)
-        print(f"    Sample data generated: {df.shape[0]} samples, {df.shape[1]} features")
+        print("\n[1/6] 生成样本数据...")
+        df = generate_sample_data(n_samples=10000, random_state=random_state)
+        print(f"    已生成样本数据: {df.shape[0]} 样本, {df.shape[1]} 特征")
     else:
-        print(f"\n[1/6] Loading data from {data_path}...")
-        df = load_and_preprocess_data(data_path)
-        print(f"    Data loaded: {df.shape[0]} samples, {df.shape[1]} features")
+        print(f"\n[1/6] 从文件加载数据: {data_path}")
+        df = load_data(data_path)
+        print(f"    数据加载完成: {df.shape[0]} 样本, {df.shape[1]} 特征")
     
-    print("\n[2/6] Data preprocessing...")
-    preprocessor = DataPreprocessor()
+    print("\n[2/6] 数据预处理（无数据泄露版本）")
+    print("-" * 50)
+    print("""
+    ⚠️  数据泄露防护机制:
+    ┌─────────────────────────────────────────────────────────────┐
+    │  1. 先分离特征(X)和目标(y)                                   │
+    │  2. 先划分训练集/测试集                                       │
+    │  3. 只在训练集上fit所有转换器(Encoder/Scaler/Binner)         │
+    │  4. 测试集使用训练集fit的转换器进行transform                 │
+    │  5. 分箱边界只从训练集学习                                    │
+    │  6. 类别不平衡处理只应用于训练集                              │
+    └─────────────────────────────────────────────────────────────┘
+    """)
+    
+    preprocessor = DataPreprocessor(random_state=random_state)
     
     categorical_columns = ['Geography', 'Gender']
     continuous_columns = ['CreditScore', 'Age', 'Tenure', 'Balance', 'NumOfProducts', 'EstimatedSalary']
-    binary_columns = ['HasCrCard', 'IsActiveMember']
     
     available_categorical = [col for col in categorical_columns if col in df.columns]
     available_continuous = [col for col in continuous_columns if col in df.columns]
     
-    print(f"    Categorical columns: {available_categorical}")
-    print(f"    Continuous columns: {available_continuous}")
-    print(f"    Binary columns: {[col for col in binary_columns if col in df.columns]}")
+    print(f"    类别特征列: {available_categorical}")
+    print(f"    连续特征列: {available_continuous}")
     
-    data = preprocessor.preprocess_pipeline(
+    preprocess_result = preprocessor.preprocess_pipeline(
         df,
         target_column=target_column,
         categorical_columns=available_categorical,
         continuous_columns=available_continuous,
-        test_size=0.2,
+        test_size=test_size,
         sampling_strategy=sampling_strategy,
-        encoding_method='label'
+        encoding_method=encoding_method,
+        binning_strategy=binning_strategy,
+        n_bins=n_bins,
+        apply_binning=apply_binning,
+        stratify=True
     )
     
-    X_train, X_test = data['X_train'], data['X_test']
-    y_train, y_test = data['y_train'], data['y_test']
-    feature_names = data['feature_names']
+    X_train = preprocess_result['X_train']
+    X_test = preprocess_result['X_test']
+    y_train = preprocess_result['y_train']
+    y_test = preprocess_result['y_test']
+    feature_names = preprocess_result['feature_names']
     
-    print(f"    Training set: {X_train.shape[0]} samples")
-    print(f"    Test set: {X_test.shape[0]} samples")
-    print(f"    Number of features: {len(feature_names)}")
+    print(f"\n[预处理完成] 最终数据形状:")
+    print(f"    训练集（采样后）: {X_train.shape[0]} 样本, {X_train.shape[1]} 特征")
+    print(f"    测试集: {X_test.shape[0]} 样本, {X_test.shape[1]} 特征")
+    print(f"    特征列表: {feature_names}")
     
-    print("\n[3/6] Initializing models...")
-    dt_model = DecisionTreeModel(random_state=42)
-    svm_model = SVMModel(random_state=42)
-    mlp_model = MLPModel(random_state=42)
+    print("\n[3/6] 初始化模型...")
+    print("-" * 50)
+    
+    dt_model = DecisionTreeModel(random_state=random_state)
+    svm_model = SVMModel(random_state=random_state)
+    mlp_model = MLPModel(random_state=random_state)
     
     models = {
         'Decision Tree': dt_model,
@@ -128,24 +188,33 @@ def run_churn_prediction_analysis(
         'Multi-Layer Perceptron': mlp_model
     }
     
-    print(f"    Models initialized: {list(models.keys())}")
+    print(f"    已初始化模型: {list(models.keys())}")
+    print(f"    所有模型使用统一随机种子: {random_state}")
     
-    print("\n[4/6] Training models...")
-    evaluator = ModelEvaluator(random_state=42)
+    print("\n[4/6] 训练模型与交叉验证...")
+    print("-" * 50)
+    
+    evaluator = ModelEvaluator(random_state=random_state)
     cv_results = {}
     
     for name, model in models.items():
-        print(f"\n    Training {name}...")
+        print(f"\n{'='*50}")
+        print(f"训练模型: {name}")
+        print(f"{'='*50}")
         
         if use_grid_search:
-            print(f"    Performing GridSearchCV for {name}...")
+            print(f"\n    执行 GridSearchCV 超参数搜索...")
+            print(f"    这可能需要一些时间，请耐心等待...")
             param_grid = model.get_default_param_grid()
+            print(f"    搜索参数空间: {param_grid}")
             model.grid_search(X_train, y_train, param_grid, cv=cv_folds, scoring='roc_auc')
-            print(f"    Best parameters: {model.best_params_}")
+            print(f"    最优参数: {model.best_params_}")
         else:
+            print(f"\n    使用默认参数训练模型...")
             model.fit(X_train, y_train)
+            print(f"    训练完成!")
         
-        print(f"    Performing {cv_folds}-fold cross-validation...")
+        print(f"\n    执行 {cv_folds}-折分层交叉验证...")
         cv_result = evaluator.k_fold_cross_validation(
             model.model, X_train, y_train, cv=cv_folds
         )
@@ -153,95 +222,204 @@ def run_churn_prediction_analysis(
         
         acc_mean = cv_result.get('accuracy', {}).get('mean', 0)
         acc_std = cv_result.get('accuracy', {}).get('std', 0)
-        print(f"    CV Accuracy: {acc_mean:.4f} (+/- {acc_std:.4f})")
+        auc_mean = cv_result.get('roc_auc', {}).get('mean', 0) if cv_result.get('roc_auc') else 0
         
-        print(f"    Evaluating {name} on test set...")
+        print(f"\n    交叉验证结果:")
+        print(f"        Accuracy: {acc_mean:.4f} (+/- {acc_std:.4f})")
+        if auc_mean > 0:
+            print(f"        ROC AUC: {auc_mean:.4f}")
+        
+        print(f"\n    在测试集上评估模型...")
         evaluator.evaluate_model(model, X_test, y_test, model_name=name)
+        print(f"    评估完成!")
     
-    print("\n[5/6] Comparing model performance...")
+    print("\n[5/6] 模型性能对比...")
+    print("-" * 50)
+    
     comparison_df = evaluator.compare_models()
+    
     print("\n" + "=" * 70)
-    print("Model Performance Comparison")
+    print("模型性能对比表")
     print("=" * 70)
     print(comparison_df.to_string(index=False))
     print("=" * 70)
     
-    print("\n[6/6] Generating visualizations...")
+    print("\n[6/6] 生成可视化分析报告...")
+    print("-" * 50)
+    
     visualizer = Visualizer(figsize=(12, 8), dpi=100)
     
     output_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'results')
     os.makedirs(output_dir, exist_ok=True)
     
-    print(f"    Saving results to: {output_dir}")
+    print(f"\n    结果输出目录: {output_dir}")
     
-    fig1, axes1 = plt.subplots(1, 3, figsize=(18, 6))
-    for idx, (name, data) in enumerate(evaluator.metrics_history.items()):
-        if idx < 3:
-            visualizer.plot_confusion_matrix(
-                data['confusion_matrix'], 
-                name, 
-                ax=axes1[idx]
-            )
-    plt.tight_layout()
-    plt.savefig(os.path.join(output_dir, 'confusion_matrices.png'), dpi=100, bbox_inches='tight')
-    
-    roc_data_dict = {}
-    pr_data_dict = {}
-    for name, data in evaluator.metrics_history.items():
-        roc_data_dict[name] = data['roc_data']
-        pr_data_dict[name] = data['pr_data']
-    
-    fig2, axes2 = plt.subplots(1, 2, figsize=(16, 7))
-    visualizer.plot_roc_curve(roc_data_dict, ax=axes2[0])
-    visualizer.plot_precision_recall_curve(pr_data_dict, ax=axes2[1])
-    plt.tight_layout()
-    plt.savefig(os.path.join(output_dir, 'roc_pr_curves.png'), dpi=100, bbox_inches='tight')
-    
-    fig3, ax3 = plt.subplots(figsize=(12, 7))
-    visualizer.plot_metrics_comparison(comparison_df, ax=ax3)
-    plt.tight_layout()
-    plt.savefig(os.path.join(output_dir, 'metrics_comparison.png'), dpi=100, bbox_inches='tight')
-    
-    fig4, ax4 = plt.subplots(figsize=(12, 7))
-    visualizer.plot_cv_results(cv_results, ax=ax4)
-    plt.tight_layout()
-    plt.savefig(os.path.join(output_dir, 'cv_results.png'), dpi=100, bbox_inches='tight')
-    
-    if 'Decision Tree' in models:
-        fig5, ax5 = plt.subplots(figsize=(12, 8))
-        visualizer.plot_feature_importance(
-            models['Decision Tree'].model,
-            feature_names,
-            'Decision Tree',
-            top_n=15,
-            ax=ax5
-        )
+    try:
+        fig1, axes1 = plt.subplots(1, 3, figsize=(18, 6))
+        for idx, (name, data) in enumerate(evaluator.metrics_history.items()):
+            if idx < 3:
+                visualizer.plot_confusion_matrix(
+                    data['confusion_matrix'], 
+                    name, 
+                    ax=axes1[idx]
+                )
         plt.tight_layout()
-        plt.savefig(os.path.join(output_dir, 'feature_importance.png'), dpi=100, bbox_inches='tight')
+        cm_path = os.path.join(output_dir, 'confusion_matrices.png')
+        plt.savefig(cm_path, dpi=100, bbox_inches='tight')
+        plt.close(fig1)
+        print(f"    ✓ 已保存: confusion_matrices.png")
+    except Exception as e:
+        print(f"    ✗ 保存混淆矩阵失败: {e}")
+    
+    try:
+        roc_data_dict = {}
+        pr_data_dict = {}
+        for name, data in evaluator.metrics_history.items():
+            roc_data_dict[name] = data['roc_data']
+            pr_data_dict[name] = data['pr_data']
+        
+        fig2, axes2 = plt.subplots(1, 2, figsize=(16, 7))
+        visualizer.plot_roc_curve(roc_data_dict, ax=axes2[0])
+        visualizer.plot_precision_recall_curve(pr_data_dict, ax=axes2[1])
+        plt.tight_layout()
+        roc_path = os.path.join(output_dir, 'roc_pr_curves.png')
+        plt.savefig(roc_path, dpi=100, bbox_inches='tight')
+        plt.close(fig2)
+        print(f"    ✓ 已保存: roc_pr_curves.png")
+    except Exception as e:
+        print(f"    ✗ 保存ROC曲线失败: {e}")
+    
+    try:
+        fig3, ax3 = plt.subplots(figsize=(12, 7))
+        visualizer.plot_metrics_comparison(comparison_df, ax=ax3)
+        plt.tight_layout()
+        metrics_path = os.path.join(output_dir, 'metrics_comparison.png')
+        plt.savefig(metrics_path, dpi=100, bbox_inches='tight')
+        plt.close(fig3)
+        print(f"    ✓ 已保存: metrics_comparison.png")
+    except Exception as e:
+        print(f"    ✗ 保存指标对比图失败: {e}")
+    
+    try:
+        fig4, ax4 = plt.subplots(figsize=(12, 7))
+        visualizer.plot_cv_results(cv_results, ax=ax4)
+        plt.tight_layout()
+        cv_path = os.path.join(output_dir, 'cv_results.png')
+        plt.savefig(cv_path, dpi=100, bbox_inches='tight')
+        plt.close(fig4)
+        print(f"    ✓ 已保存: cv_results.png")
+    except Exception as e:
+        print(f"    ✗ 保存交叉验证结果图失败: {e}")
+    
+    try:
+        if 'Decision Tree' in models:
+            fig5, ax5 = plt.subplots(figsize=(12, 8))
+            visualizer.plot_feature_importance(
+                models['Decision Tree'].model,
+                feature_names,
+                'Decision Tree',
+                top_n=15,
+                ax=ax5
+            )
+            plt.tight_layout()
+            fi_path = os.path.join(output_dir, 'feature_importance.png')
+            plt.savefig(fi_path, dpi=100, bbox_inches='tight')
+            plt.close(fig5)
+            print(f"    ✓ 已保存: feature_importance.png")
+    except Exception as e:
+        print(f"    ✗ 保存特征重要性图失败: {e}")
     
     print("\n" + "=" * 70)
-    print("Analysis Complete!")
+    print("分析完成!")
     print("=" * 70)
     
-    print("\nModel Applicability Analysis:")
-    print("-" * 50)
+    print("\n" + "=" * 70)
+    print("算法适用场景分析")
+    print("=" * 70)
     
-    print("\n1. Decision Tree:")
-    print("   - Strengths: Interpretability, handles non-linear relationships, feature importance")
-    print("   - Weaknesses: Prone to overfitting, sensitive to small data changes")
-    print("   - Best for: When model explainability is required, initial feature selection")
-    
-    print("\n2. Support Vector Machine (SVM):")
-    print("   - Strengths: Effective in high-dimensional spaces, robust to overfitting")
-    print("   - Weaknesses: Computationally expensive, less interpretable, sensitive to scaling")
-    print("   - Best for: Complex decision boundaries, when computational resources allow")
-    
-    print("\n3. Multi-Layer Perceptron (Neural Network):")
-    print("   - Strengths: Can learn complex patterns, handles large datasets well")
-    print("   - Weaknesses: Black box, requires more data, sensitive to hyperparameters")
-    print("   - Best for: Large datasets, when highest accuracy is priority over interpretability")
+    print("""
+┌─────────────────────────────────────────────────────────────────────┐
+│ 1. 决策树 (Decision Tree)                                             │
+├─────────────────────────────────────────────────────────────────────┤
+│  ✅ 优势:                                                              │
+│     • 可解释性极强，可以可视化决策过程                                  │
+│     • 能处理非线性关系                                                 │
+│     • 可以输出特征重要性，帮助理解业务因素                              │
+│     • 不需要特征标准化                                                 │
+│                                                                      │
+│  ❌ 劣势:                                                              │
+│     • 容易过拟合，对训练数据噪声敏感                                    │
+│     • 不稳定，小的数据变化可能导致完全不同的树结构                      │
+│     • 可能创建有偏的树（如果某些类别占主导）                            │
+│                                                                      │
+│  🎯 最佳适用场景:                                                       │
+│     • 需要模型可解释性（合规要求、业务理解）                           │
+│     • 初步特征选择阶段                                                 │
+│     • 需要向业务人员解释模型决策过程                                   │
+└─────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────┐
+│ 2. 支持向量机 (SVM - Support Vector Machine)                          │
+├─────────────────────────────────────────────────────────────────────┤
+│  ✅ 优势:                                                              │
+│     • 在高维空间中效果很好                                             │
+│     • 对过拟合有较好的鲁棒性                                           │
+│     • 核函数技巧能处理复杂的非线性关系                                  │
+│     • 基于结构风险最小化，泛化能力较强                                 │
+│                                                                      │
+│  ❌ 劣势:                                                              │
+│     • 训练时间长（O(n²)复杂度）                                       │
+│     • 对大规模数据不友好                                               │
+│     • 可解释性差，是"黑盒"模型                                        │
+│     • 对特征缩放非常敏感                                               │
+│                                                                      │
+│  🎯 最佳适用场景:                                                       │
+│     • 特征维度很高的数据集                                             │
+│     • 样本数量适中（几千到几万）                                       │
+│     • 决策边界复杂的情况                                               │
+│     • 计算资源充足时                                                   │
+└─────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────┐
+│ 3. 多层感知机 (MLP - Multi-Layer Perceptron)                         │
+├─────────────────────────────────────────────────────────────────────┤
+│  ✅ 优势:                                                              │
+│     • 能学习非常复杂的非线性模式                                       │
+│     • 对大数据集表现良好                                               │
+│     • 可以通过增加层数/神经元提高表达能力                              │
+│     • 端到端学习，不需要手动特征工程                                   │
+│                                                                      │
+│  ❌ 劣势:                                                              │
+│     • 完全黑盒，无法解释决策过程                                       │
+│     • 需要大量数据才能训练好                                          │
+│     • 对超参数非常敏感                                                 │
+│     • 可能陷入局部最优                                                 │
+│     • 训练时间长，计算资源消耗大                                       │
+│                                                                      │
+│  🎯 最佳适用场景:                                                       │
+│     • 大型数据集（几万样本以上）                                       │
+│     • 追求最高预测准确率                                              │
+│     • 模型可解释性不是首要关注点                                       │
+│     • 有充足的计算资源（GPU加速更佳）                                 │
+└─────────────────────────────────────────────────────────────────────┘
+""")
     
     print("\n" + "=" * 70)
+    print("运行配置总结")
+    print("=" * 70)
+    print(f"""
+    全局随机种子: {random_state}
+    数据文件: {data_path if data_path else '生成的样本数据'}
+    目标列: {target_column}
+    测试集比例: {test_size}
+    交叉验证折数: {cv_folds}
+    采样策略: {sampling_strategy}
+    编码方式: {encoding_method}
+    启用分箱: {apply_binning}
+    分箱策略: {binning_strategy}
+    分箱数量: {n_bins}
+    网格搜索: {'已启用' if use_grid_search else '未启用'}
+    """)
     
     return {
         'models': models,
@@ -249,7 +427,8 @@ def run_churn_prediction_analysis(
         'comparison_df': comparison_df,
         'cv_results': cv_results,
         'feature_names': feature_names,
-        'data': data
+        'preprocess_result': preprocess_result,
+        'random_state': random_state
     }
 
 
@@ -257,12 +436,23 @@ if __name__ == "__main__":
     current_dir = os.path.dirname(os.path.abspath(__file__))
     data_path = os.path.join(current_dir, 'Churn-Modelling-new.csv')
     
-    print(f"Using data file: {data_path}")
+    if os.path.exists(data_path):
+        print(f"发现数据文件: {data_path}")
+    else:
+        print(f"[警告] 未找到数据文件: {data_path}")
+        print("将使用生成的样本数据进行演示")
+        data_path = None
     
     results = run_churn_prediction_analysis(
         data_path=data_path,
         target_column='Exited',
         use_grid_search=False,
         cv_folds=5,
-        sampling_strategy='combined'
+        sampling_strategy='combined',
+        encoding_method='label',
+        apply_binning=True,
+        binning_strategy='quantile',
+        n_bins=5,
+        test_size=0.2,
+        random_state=RANDOM_STATE
     )

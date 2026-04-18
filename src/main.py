@@ -45,6 +45,26 @@ def generate_sample_data(n_samples=10000, random_state=42):
     return df
 
 
+def load_and_preprocess_data(data_path):
+    preprocessor = DataPreprocessor()
+    df = preprocessor.load_data(data_path)
+    
+    print(f"\n    Original columns: {df.columns.tolist()}")
+    print(f"    Original data shape: {df.shape}")
+    
+    drop_columns = ['RowNumber', 'CustomerId', 'Surname', 'EB']
+    existing_drop = [col for col in drop_columns if col in df.columns]
+    df = df.drop(columns=existing_drop, errors='ignore')
+    
+    print(f"    After dropping irrelevant columns: {df.shape}")
+    print(f"    Target column 'Exited' distribution:")
+    print(f"        Not Churn (0): {df['Exited'].value_counts().get(0, 0)} samples")
+    print(f"        Churn (1): {df['Exited'].value_counts().get(1, 0)} samples")
+    print(f"        Churn rate: {df['Exited'].mean()*100:.2f}%")
+    
+    return df
+
+
 def run_churn_prediction_analysis(
     data_path=None,
     target_column='Exited',
@@ -62,8 +82,7 @@ def run_churn_prediction_analysis(
         print(f"    Sample data generated: {df.shape[0]} samples, {df.shape[1]} features")
     else:
         print(f"\n[1/6] Loading data from {data_path}...")
-        preprocessor = DataPreprocessor()
-        df = preprocessor.load_data(data_path)
+        df = load_and_preprocess_data(data_path)
         print(f"    Data loaded: {df.shape[0]} samples, {df.shape[1]} features")
     
     print("\n[2/6] Data preprocessing...")
@@ -71,15 +90,20 @@ def run_churn_prediction_analysis(
     
     categorical_columns = ['Geography', 'Gender']
     continuous_columns = ['CreditScore', 'Age', 'Tenure', 'Balance', 'NumOfProducts', 'EstimatedSalary']
+    binary_columns = ['HasCrCard', 'IsActiveMember']
     
-    print(f"    Categorical columns: {categorical_columns}")
-    print(f"    Continuous columns: {continuous_columns}")
+    available_categorical = [col for col in categorical_columns if col in df.columns]
+    available_continuous = [col for col in continuous_columns if col in df.columns]
+    
+    print(f"    Categorical columns: {available_categorical}")
+    print(f"    Continuous columns: {available_continuous}")
+    print(f"    Binary columns: {[col for col in binary_columns if col in df.columns]}")
     
     data = preprocessor.preprocess_pipeline(
         df,
         target_column=target_column,
-        categorical_columns=categorical_columns,
-        continuous_columns=continuous_columns,
+        categorical_columns=available_categorical,
+        continuous_columns=available_continuous,
         test_size=0.2,
         sampling_strategy=sampling_strategy,
         encoding_method='label'
@@ -230,8 +254,13 @@ def run_churn_prediction_analysis(
 
 
 if __name__ == "__main__":
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    data_path = os.path.join(current_dir, 'Churn-Modelling-new.csv')
+    
+    print(f"Using data file: {data_path}")
+    
     results = run_churn_prediction_analysis(
-        data_path=None,
+        data_path=data_path,
         target_column='Exited',
         use_grid_search=False,
         cv_folds=5,

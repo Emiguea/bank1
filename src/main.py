@@ -207,16 +207,24 @@ def run_churn_prediction_analysis(
             print(f"    这可能需要一些时间，请耐心等待...")
             param_grid = model.get_default_param_grid()
             print(f"    搜索参数空间: {param_grid}")
-            model.grid_search(X_train, y_train, param_grid, cv=cv_folds, scoring='roc_auc')
+            model.grid_search(
+                X_train, y_train, 
+                param_grid, 
+                cv=cv_folds, 
+                scoring='roc_auc',
+                stratify=True
+            )
             print(f"    最优参数: {model.best_params_}")
         else:
             print(f"\n    使用默认参数训练模型...")
             model.fit(X_train, y_train)
             print(f"    训练完成!")
         
-        print(f"\n    执行 {cv_folds}-折分层交叉验证...")
+        print(f"\n    执行 {cv_folds}-折交叉验证（自动检测是否分层）...")
         cv_result = evaluator.k_fold_cross_validation(
-            model.model, X_train, y_train, cv=cv_folds
+            model.model, X_train, y_train, 
+            cv=cv_folds,
+            stratify=True
         )
         cv_results[name] = cv_result
         

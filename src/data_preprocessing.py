@@ -382,17 +382,102 @@ class DataPreprocessor:
         
         return X_transformed, new_features
     
+    def _calculate_safe_sampling_ratios(self, n_minority, n_majority):
+        original_ratio = n_minority / n_majority
+        
+        print(f"\n    [采样策略计算]")
+        print(f"        原始分布 - 多数类: {n_majority}, 少数类: {n_minority}")
+        print(f"        原始比值: 少数类/多数类 = {original_ratio:.4f}")
+        
+        SMOTE_OVER_RATIO = 0.5
+        UNDERSAMPLE_RATIO = 0.8
+        
+        print(f"\n    [重要说明] 采样策略参数含义：")
+        print(f"        SMOTE sampling_strategy = 少数类数量 / 多数类数量 (过采样后)")
+        print(f"        RandomUnderSampler sampling_strategy = 少数类数量 / 多数类数量 (欠采样后)")
+        print(f"        注意：所有参数必须 ≤ 1，否则会报错！")
+        
+        if original_ratio >= 0.8:
+            print(f"\n    [跳过] 原始类别分布相对平衡，不需要采样")
+            return None, None
+        
+        over_ratio = min(SMOTE_OVER_RATIO, 0.9)
+        under_ratio = min(UNDERSAMPLE_RATIO, 0.95)
+        
+        expected_minority_after_smote = int(n_majority * over_ratio)
+        expected_majority_after_under = int(expected_minority_after_smote / under_ratio)
+        
+        print(f"\n    [计算结果]")
+        print(f"        SMOTE ratio: {over_ratio:.4f}")
+        print(f"          - 过采样后少数类: {expected_minority_after_smote} (多数类保持 {n_majority})")
+        print(f"        Undersample ratio: {under_ratio:.4f}")
+        print(f"          - 欠采样后多数类: {expected_majority_after_under} (少数类保持 {expected_minority_after_smote})")
+        print(f"        最终期望比值: {under_ratio:.4f}")
+        
+        if over_ratio > 1:
+            print(f"\n    [警告] SMOTE ratio 超过 1，修正为 0.9")
+            over_ratio = 0.9
+        
+        if under_ratio > 1:
+            print(f"\n    [警告] Undersample ratio 超过 1，修正为 0.95")
+            under_ratio = 0.95
+        
+        return over_ratio, under_ratio
+    
     def handle_class_imbalance(self, X, y, sampling_strategy='combined'):
         print(f"\n    [类别不平衡处理] 策略: {sampling_strategy}")
         print(f"        处理前 - 样本数: {X.shape[0]}, 类别分布: {dict(pd.Series(y).value_counts())}")
         
         if sampling_strategy == 'smote':
-            smote = SMOTE(random_state=self.random_state)
-            X_resampled, y_resampled = smote.fit_resample(X, y)
+            try:
+                y_series = pd.Series(y)
+                class_counts = y_series.value_counts()
+                n_minority = class_counts.min()
+                n_majority = class_counts.max()
+                original_ratio = n_minority / n_majority
+                
+                smote_ratio = min(0.8, 0.95)
+                if original_ratio < 0.8:
+                    print(f"\n    [SMOTE] 采样策略: {smote_ratio}")
+                    print(f"        少数类将从 {n_minority} 过采样到约 {int(n_majority * smote_ratio)}")
+                    smote = SMOTE(
+                        sampling_strategy=smote_ratio,
+                        random_state=self.random_state
+                    )
+                    X_resampled, y_resampled = smote.fit_resample(X, y)
+                else:
+                    print(f"    [跳过] 类别相对平衡，不进行SMOTE")
+                    X_resampled, y_resampled = X, y
+            except Exception as e:
+                print(f"    [警告] SMOTE失败，使用默认参数: {e}")
+                smote = SMOTE(random_state=self.random_state)
+                X_resampled, y_resampled = smote.fit_resample(X, y)
         
         elif sampling_strategy == 'undersample':
-            undersampler = RandomUnderSampler(random_state=self.random_state)
-            X_resampled, y_resampled = undersampler.fit_resample(X, y)
+            try:
+                y_series = pd.Series(y)
+                class_counts = y_series.value_counts()
+                n_minority = class_counts.min()
+                n_majority = class_counts.max()
+                original_ratio = n_minority / n_majority
+                
+                under_ratio = min(0.8, 0.95)
+                if original_ratio < 0.8:
+                    print(f"\n    [欠采样] 采样策略: {under_ratio}")
+                    expected_majority = int(n_minority / under_ratio)
+                    print(f"        多数类将从 {n_majority} 欠采样到约 {expected_majority}")
+                    undersampler = RandomUnderSampler(
+                        sampling_strategy=under_ratio,
+                        random_state=self.random_state
+                    )
+                    X_resampled, y_resampled = undersampler.fit_resample(X, y)
+                else:
+                    print(f"    [跳过] 类别相对平衡，不进行欠采样")
+                    X_resampled, y_resampled = X, y
+            except Exception as e:
+                print(f"    [警告] 欠采样失败，使用默认参数: {e}")
+                undersampler = RandomUnderSampler(random_state=self.random_state)
+                X_resampled, y_resampled = undersampler.fit_resample(X, y)
         
         elif sampling_strategy == 'combined':
             try:
@@ -403,24 +488,34 @@ class DataPreprocessor:
                 n_minority = class_counts[minority_class]
                 n_majority = class_counts[majority_class]
                 
-                over_sampling_ratio = min(0.7, n_majority / n_minority / 2)
-                under_sampling_ratio = min(0.9, n_majority / (n_minority * over_sampling_ratio))
-                
-                over = SMOTE(
-                    sampling_strategy=over_sampling_ratio, 
-                    random_state=self.random_state
-                )
-                under = RandomUnderSampler(
-                    sampling_strategy=under_sampling_ratio, 
-                    random_state=self.random_state
+                over_ratio, under_ratio = self._calculate_safe_sampling_ratios(
+                    n_minority, n_majority
                 )
                 
-                steps = [('o', over), ('u', under)]
-                pipeline = Pipeline(steps=steps)
-                X_resampled, y_resampled = pipeline.fit_resample(X, y)
-                
+                if over_ratio is None or under_ratio is None:
+                    X_resampled, y_resampled = X, y
+                else:
+                    print(f"\n    [组合采样 Pipeline]")
+                    print(f"        步骤1: SMOTE (ratio={over_ratio:.4f})")
+                    print(f"        步骤2: RandomUnderSampler (ratio={under_ratio:.4f})")
+                    
+                    over = SMOTE(
+                        sampling_strategy=over_ratio, 
+                        random_state=self.random_state
+                    )
+                    under = RandomUnderSampler(
+                        sampling_strategy=under_ratio, 
+                        random_state=self.random_state
+                    )
+                    
+                    steps = [('o', over), ('u', under)]
+                    pipeline = Pipeline(steps=steps)
+                    X_resampled, y_resampled = pipeline.fit_resample(X, y)
+                    
             except Exception as e:
-                print(f"    [警告] 组合采样失败，使用默认参数: {e}")
+                print(f"\n    [警告] 组合采样失败，使用安全的固定参数: {e}")
+                print(f"        使用 SMOTE(0.5) + RandomUnderSampler(0.8)")
+                
                 over = SMOTE(sampling_strategy=0.5, random_state=self.random_state)
                 under = RandomUnderSampler(sampling_strategy=0.8, random_state=self.random_state)
                 steps = [('o', over), ('u', under)]
@@ -431,7 +526,15 @@ class DataPreprocessor:
             X_resampled, y_resampled = X, y
             print(f"    [提示] 未使用采样策略")
         
-        print(f"        处理后 - 样本数: {X_resampled.shape[0]}, 类别分布: {dict(pd.Series(y_resampled).value_counts())}")
+        resampled_counts = pd.Series(y_resampled).value_counts()
+        final_minority = resampled_counts.min()
+        final_majority = resampled_counts.max()
+        final_ratio = final_minority / final_majority
+        
+        print(f"\n    [采样完成]")
+        print(f"        处理后 - 样本数: {X_resampled.shape[0]}")
+        print(f"        类别分布: {dict(resampled_counts)}")
+        print(f"        最终比值: 少数类/多数类 = {final_ratio:.4f}")
         
         return X_resampled, y_resampled
     

@@ -388,32 +388,119 @@ class DataPreprocessor:
         print(f"        原始分布 - 多数类: {n_majority}, 少数类: {n_minority}")
         print(f"        原始比值: 少数类/多数类 = {original_ratio:.4f}")
         
-        SMOTE_OVER_RATIO = 0.5
-        UNDERSAMPLE_RATIO = 0.8
-        
-        print(f"\n    [重要说明] 采样策略参数含义：")
-        print(f"        SMOTE sampling_strategy = 少数类数量 / 多数类数量 (过采样后)")
-        print(f"        RandomUnderSampler sampling_strategy = 少数类数量 / 多数类数量 (欠采样后)")
-        print(f"        注意：所有参数必须 ≤ 1，否则会报错！")
+        print(f"\n    [重要说明] 采样策略参数含义（关键！）：")
+        print(f"        SMOTE (过采样):")
+        print(f"          - 只改变少数类，多数类保持不变")
+        print(f"          - sampling_strategy = 过采样后少数类数量 / 原始多数类数量")
+        print(f"          - 例如: sampling_strategy=0.5 → 少数类 = 0.5 × 原始多数类")
+        print(f"        RandomUnderSampler (欠采样):")
+        print(f"          - 只改变多数类，少数类保持不变")
+        print(f"          - sampling_strategy = 原始少数类数量 / 欠采样后多数类数量")
+        print(f"          - 例如: sampling_strategy=0.8 → 多数类 = 原始少数类 / 0.8")
+        print(f"        ⚠️  所有参数必须 ≤ 1，且计算时要考虑 SMOTE 后的分布！")
         
         if original_ratio >= 0.8:
             print(f"\n    [跳过] 原始类别分布相对平衡，不需要采样")
             return None, None
         
-        over_ratio = min(SMOTE_OVER_RATIO, 0.9)
-        under_ratio = min(UNDERSAMPLE_RATIO, 0.95)
+        print(f"\n    [组合采样策略设计]")
+        print(f"        目标：最终少数类/多数类 ≈ 0.8")
+        print(f"        策略：先 SMOTE 过采样，再 RandomUnderSampler 欠采样")
         
-        expected_minority_after_smote = int(n_majority * over_ratio)
-        expected_majority_after_under = int(expected_minority_after_smote / under_ratio)
+        SMOTE_OVER_RATIO = 0.5
+        TARGET_FINAL_RATIO = 0.8
         
-        print(f"\n    [计算结果]")
-        print(f"        SMOTE ratio: {over_ratio:.4f}")
-        print(f"          - 过采样后少数类: {expected_minority_after_smote} (多数类保持 {n_majority})")
-        print(f"        Undersample ratio: {under_ratio:.4f}")
-        print(f"          - 欠采样后多数类: {expected_majority_after_under} (少数类保持 {expected_minority_after_smote})")
-        print(f"        最终期望比值: {under_ratio:.4f}")
+        print(f"\n    [步骤1: 计算 SMOTE 参数]")
+        print(f"        SMOTE 目标比值: {SMOTE_OVER_RATIO}")
         
-        return over_ratio, under_ratio
+        n_minority_after_smote = int(n_majority * SMOTE_OVER_RATIO)
+        
+        smote_ratio = n_minority_after_smote / n_majority
+        
+        smote_ratio = max(0.1, min(smote_ratio, 0.9))
+        
+        n_minority_after_smote = int(n_majority * smote_ratio)
+        
+        print(f"        SMOTE sampling_strategy: {smote_ratio:.4f}")
+        print(f"        SMOTE 后分布:")
+        print(f"          - 多数类: {n_majority} (不变)")
+        print(f"          - 少数类: {n_minority_after_smote} (从 {n_minority} 增加)")
+        print(f"          - 新比值: {n_minority_after_smote}/{n_majority} = {n_minority_after_smote/n_majority:.4f}")
+        
+        print(f"\n    [步骤2: 计算 RandomUnderSampler 参数]")
+        print(f"        注意：基于 SMOTE 后的分布计算！")
+        print(f"        少数类将保持: {n_minority_after_smote}")
+        print(f"        目标最终比值: {TARGET_FINAL_RATIO}")
+        
+        print(f"\n        计算逻辑:")
+        print(f"          目标：少数类 / 多数类 = {TARGET_FINAL_RATIO}")
+        print(f"          已知：少数类 = {n_minority_after_smote} (不变)")
+        print(f"          求解：多数类 = ?")
+        print(f"\n          公式推导:")
+        print(f"          {n_minority_after_smote} / 多数类 = {TARGET_FINAL_RATIO}")
+        print(f"          多数类 = {n_minority_after_smote} / {TARGET_FINAL_RATIO}")
+        
+        expected_majority_after_under = int(n_minority_after_smote / TARGET_FINAL_RATIO)
+        
+        print(f"          期望多数类数量: {expected_majority_after_under}")
+        
+        print(f"\n    [关键检查: 确保参数不越界]")
+        print(f"        当前多数类数量: {n_majority}")
+        print(f"        期望多数类数量: {expected_majority_after_under}")
+        
+        if expected_majority_after_under > n_majority:
+            print(f"\n        ⚠️  警告：期望多数类 ({expected_majority_after_under}) > 当前多数类 ({n_majority})")
+            print(f"        RandomUnderSampler 不能增加多数类，只能减少！")
+            print(f"        调整策略：使用当前多数类数量计算")
+            
+            expected_majority_after_under = n_majority
+            
+            under_ratio = n_minority_after_smote / expected_majority_after_under
+            
+            print(f"\n        调整后:")
+            print(f"          多数类保持: {expected_majority_after_under}")
+            print(f"          实际最终比值: {under_ratio:.4f}")
+        else:
+            print(f"\n        ✓ 期望多数类 ({expected_majority_after_under}) ≤ 当前多数类 ({n_majority})")
+            print(f"        ✓ 安全，可以欠采样")
+            
+            under_ratio = TARGET_FINAL_RATIO
+        
+        under_ratio = max(0.5, min(under_ratio, 0.95))
+        
+        final_majority = int(n_minority_after_smote / under_ratio)
+        
+        print(f"\n    [最终参数确认]")
+        print(f"        SMOTE sampling_strategy: {smote_ratio:.4f}")
+        print(f"          - 少数类: {n_minority} → {n_minority_after_smote}")
+        print(f"        RandomUnderSampler sampling_strategy: {under_ratio:.4f}")
+        print(f"          - 多数类: {n_majority} → {final_majority}")
+        print(f"        最终期望分布:")
+        print(f"          - 多数类: {final_majority}")
+        print(f"          - 少数类: {n_minority_after_smote}")
+        print(f"          - 比值: {n_minority_after_smote}/{final_majority} = {n_minority_after_smote/final_majority:.4f}")
+        
+        actual_final_ratio = n_minority_after_smote / final_majority
+        if actual_final_ratio > 1:
+            print(f"\n        ⚠️  警告：最终比值 > 1，少数类将超过多数类！")
+            print(f"        进一步调整参数...")
+            
+            under_ratio = 0.95
+            final_majority = int(n_minority_after_smote / under_ratio)
+            
+            while final_majority < n_minority_after_smote and under_ratio < 1.0:
+                under_ratio += 0.01
+                final_majority = int(n_minority_after_smote / under_ratio)
+            
+            under_ratio = min(under_ratio, 0.99)
+            print(f"        调整后 under_ratio: {under_ratio:.4f}")
+        
+        print(f"\n    [参数安全检查]")
+        print(f"        SMOTE ratio: {smote_ratio:.4f} (≤ 0.9? {'✓' if smote_ratio <= 0.9 else '✗'})")
+        print(f"        Undersample ratio: {under_ratio:.4f} (≤ 0.95? {'✓' if under_ratio <= 0.95 else '✗'})")
+        print(f"        最终比值: {n_minority_after_smote/final_majority:.4f} (≤ 1? {'✓' if n_minority_after_smote/final_majority <= 1 else '✗'})")
+        
+        return smote_ratio, under_ratio
     
     def handle_class_imbalance(self, X, y, sampling_strategy='combined'):
         print(f"\n    [类别不平衡处理] 策略: {sampling_strategy}")
@@ -427,18 +514,37 @@ class DataPreprocessor:
                 n_majority = class_counts.max()
                 original_ratio = n_minority / n_majority
                 
-                smote_ratio = min(0.8, 0.95)
-                if original_ratio < 0.8:
-                    print(f"\n    [SMOTE] 采样策略: {smote_ratio}")
-                    print(f"        少数类将从 {n_minority} 过采样到约 {int(n_majority * smote_ratio)}")
-                    smote = SMOTE(
-                        sampling_strategy=smote_ratio,
-                        random_state=self.random_state
-                    )
-                    X_resampled, y_resampled = smote.fit_resample(X, y)
-                else:
+                SMOTE_TARGET_RATIO = 0.5
+                
+                print(f"\n    [SMOTE]")
+                print(f"        原始比值: 少数类/多数类 = {original_ratio:.4f}")
+                print(f"        目标比值: {SMOTE_TARGET_RATIO}")
+                
+                if original_ratio >= SMOTE_TARGET_RATIO:
                     print(f"    [跳过] 类别相对平衡，不进行SMOTE")
                     X_resampled, y_resampled = X, y
+                else:
+                    smote_ratio = SMOTE_TARGET_RATIO
+                    
+                    expected_minority = int(n_majority * smote_ratio)
+                    
+                    print(f"\n    [参数安全检查]")
+                    print(f"        原始少数类: {n_minority}")
+                    print(f"        目标少数类: {expected_minority}")
+                    print(f"        SMOTE sampling_strategy: {smote_ratio:.4f}")
+                    
+                    if expected_minority <= n_minority:
+                        print(f"\n        ⚠️  警告：目标少数类 ({expected_minority}) ≤ 原始少数类 ({n_minority}")
+                        print(f"        SMOTE 不会减少少数类，保持原始分布")
+                        X_resampled, y_resampled = X, y
+                    else:
+                        print(f"        ✓ 参数安全，可以过采样")
+                        smote = SMOTE(
+                            sampling_strategy=smote_ratio,
+                            random_state=self.random_state
+                        )
+                        X_resampled, y_resampled = smote.fit_resample(X, y)
+                        
             except Exception as e:
                 print(f"    [警告] SMOTE失败，使用默认参数: {e}")
                 smote = SMOTE(random_state=self.random_state)
@@ -452,19 +558,36 @@ class DataPreprocessor:
                 n_majority = class_counts.max()
                 original_ratio = n_minority / n_majority
                 
-                under_ratio = min(0.8, 0.95)
-                if original_ratio < 0.8:
-                    print(f"\n    [欠采样] 采样策略: {under_ratio}")
-                    expected_majority = int(n_minority / under_ratio)
-                    print(f"        多数类将从 {n_majority} 欠采样到约 {expected_majority}")
-                    undersampler = RandomUnderSampler(
-                        sampling_strategy=under_ratio,
-                        random_state=self.random_state
-                    )
-                    X_resampled, y_resampled = undersampler.fit_resample(X, y)
-                else:
+                UNDERSAMPLE_TARGET_RATIO = 0.8
+                
+                print(f"\n    [欠采样]")
+                print(f"        原始比值: 少数类/多数类 = {original_ratio:.4f}")
+                print(f"        目标比值: {UNDERSAMPLE_TARGET_RATIO}")
+                
+                if original_ratio >= UNDERSAMPLE_TARGET_RATIO:
                     print(f"    [跳过] 类别相对平衡，不进行欠采样")
                     X_resampled, y_resampled = X, y
+                else:
+                    under_ratio = UNDERSAMPLE_TARGET_RATIO
+                    
+                    expected_majority = int(n_minority / under_ratio)
+                    
+                    print(f"\n    [参数安全检查]")
+                    print(f"        原始多数类: {n_majority}")
+                    print(f"        目标多数类: {expected_majority}")
+                    print(f"        RandomUnderSampler sampling_strategy: {under_ratio:.4f}")
+                    
+                    if expected_majority >= n_majority:
+                        print(f"\n        ⚠️  警告：目标多数类 ({expected_majority}) ≥ 原始多数类 ({n_majority})")
+                        print(f"        RandomUnderSampler 不会增加多数类，保持原始分布")
+                        X_resampled, y_resampled = X, y
+                    else:
+                        print(f"        ✓ 参数安全，可以欠采样")
+                        undersampler = RandomUnderSampler(
+                            sampling_strategy=under_ratio,
+                            random_state=self.random_state
+                        )
+                        X_resampled, y_resampled = undersampler.fit_resample(X, y)
             except Exception as e:
                 print(f"    [警告] 欠采样失败，使用默认参数: {e}")
                 undersampler = RandomUnderSampler(random_state=self.random_state)

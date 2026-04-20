@@ -107,7 +107,10 @@ def run_churn_prediction_analysis(
     binning_strategy='quantile',
     n_bins=5,
     test_size=0.2,
-    random_state=RANDOM_STATE
+    random_state=RANDOM_STATE,
+    apply_interactions=True,
+    apply_advanced_features=True,
+    custom_interactions=None
 ):
     print("\n" + "=" * 70)
     print("银行客户流失预测分析系统")
@@ -161,7 +164,10 @@ def run_churn_prediction_analysis(
         binning_strategy=binning_strategy,
         n_bins=n_bins,
         apply_binning=apply_binning,
-        stratify=True
+        stratify=True,
+        apply_interactions=apply_interactions,
+        apply_advanced_features=apply_advanced_features,
+        custom_interactions=custom_interactions
     )
     
     X_train = preprocess_result['X_train']
@@ -443,6 +449,57 @@ if __name__ == "__main__":
         print("将使用生成的样本数据进行演示")
         data_path = None
     
+    print("\n" + "=" * 70)
+    print("特征工程配置")
+    print("=" * 70)
+    print("""
+二阶交互特征说明：
+  二阶交互特征是指两个原始特征的组合，用于捕捉特征之间的非线性关系。
+  
+  预定义的有业务意义的交互特征：
+  1. Age_Balance = Age × Balance
+     → 年轻高余额客户 vs 老年高余额客户，流失行为可能不同
+  
+  2. IsActive_NumProducts = IsActiveMember × NumOfProducts
+     → 活跃且产品少的客户可能更容易流失
+  
+  3. CreditScore_Balance = CreditScore × Balance
+     → 信用好但余额高的客户可能更稳定
+  
+  4. Tenure_NumProducts = Tenure × NumOfProducts
+     → 老客户且产品多的客户更忠诚
+  
+  5. Age_Tenure = Age × Tenure
+     → 年轻新客户 vs 年老老客户，流失风险不同
+  
+  6. HasCrCard_IsActive = HasCrCard × IsActiveMember
+     → 有信用卡且活跃的客户更稳定
+  
+  7. Age_NumProducts = Age × NumOfProducts
+     → 不同年龄段对产品数量的敏感度不同
+  
+  8. Balance_EstimatedSalary = Balance / EstimatedSalary
+     → 相对富裕程度，可能影响流失决策
+  
+  9. CreditScore_Age = CreditScore × Age
+     → 不同年龄段的信用价值不同
+  
+  10. NumProducts_Balance = NumOfProducts × Balance
+      → 产品多且余额高的客户是高价值客户
+  
+  11. IsActive_Age = IsActiveMember × Age
+      → 不同年龄段的活跃程度影响不同
+  
+  12. Tenure_Balance = Tenure × Balance
+      → 老客户高余额 vs 新客户高余额
+
+高级特征：
+  - Risk_Score: 基于业务规则的流失风险评分
+  - Value_Score: 客户价值评分
+  - Risk_Value_Ratio: 风险价值比
+    """)
+    print("=" * 70)
+    
     results = run_churn_prediction_analysis(
         data_path=data_path,
         target_column='Exited',
@@ -454,5 +511,8 @@ if __name__ == "__main__":
         binning_strategy='quantile',
         n_bins=5,
         test_size=0.2,
-        random_state=RANDOM_STATE
+        random_state=RANDOM_STATE,
+        apply_interactions=True,
+        apply_advanced_features=True,
+        custom_interactions=None
     )

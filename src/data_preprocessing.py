@@ -8,6 +8,13 @@ from imblearn.pipeline import Pipeline
 import warnings
 warnings.filterwarnings('ignore')
 
+try:
+    from feature_engineering import FeatureEngineer, AdvancedFeatureEngineer
+    FEATURE_ENGINEERING_AVAILABLE = True
+except ImportError:
+    FEATURE_ENGINEERING_AVAILABLE = False
+    print("[警告] feature_engineering模块未找到，交互特征功能将不可用")
+
 
 class DataPreprocessor:
     def __init__(self, random_state=42):
@@ -21,6 +28,11 @@ class DataPreprocessor:
         self._is_fitted = False
         self._feature_columns = None
         self._target_encoder = None
+        
+        self.feature_engineer = None
+        self.advanced_feature_engineer = None
+        self._interaction_features = []
+        self._advanced_features = []
     
     def load_data(self, file_path):
         if file_path.endswith('.csv'):
@@ -297,7 +309,9 @@ class DataPreprocessor:
                              continuous_columns=None, test_size=0.2, 
                              sampling_strategy='combined', encoding_method='label',
                              binning_strategy='quantile', n_bins=5,
-                             apply_binning=True, stratify=True):
+                             apply_binning=True, stratify=True,
+                             apply_interactions=False, custom_interactions=None,
+                             apply_advanced_features=False):
         
         print("\n" + "=" * 60)
         print("数据预处理流程（无数据泄露版本）")
@@ -339,37 +353,94 @@ class DataPreprocessor:
         print(f"\n    编码后训练集特征数: {X_train_encoded.shape[1]}")
         print(f"    编码后测试集特征数: {X_test_encoded.shape[1]}")
         
-        print("\n[步骤6] 连续变量分箱（只在训练集上学习分箱边界）")
+        print("\n[步骤6] 二阶交互特征生成（只在训练集上拟合）")
+        print("-" * 40)
+        
+        X_train_interactions = X_train_encoded
+        X_test_interactions = X_test_encoded
+        
+        if apply_interactions and FEATURE_ENGINEERING_AVAILABLE:
+            print(f"    [启用] 二阶交互特征生成")
+            print(f"    注意：交互特征只在训练集上学习，然后应用于测试集")
+            
+            self.feature_engineer = FeatureEngineer(random_state=self.random_state)
+            
+            X_train_interactions = self.feature_engineer.fit_transform(
+                X_train_encoded, 
+                custom_interactions=custom_interactions,
+                scale=False
+            )
+            X_test_interactions = self.feature_engineer.transform(
+                X_test_encoded, 
+                scale=False
+            )
+            
+            self._interaction_features = self.feature_engineer._generated_features
+            print(f"\n    交互特征后训练集特征数: {X_train_interactions.shape[1]}")
+            print(f"    交互特征后测试集特征数: {X_test_interactions.shape[1]}")
+        elif apply_interactions and not FEATURE_ENGINEERING_AVAILABLE:
+            print(f"    [跳过] 交互特征功能不可用（feature_engineering模块未找到）")
+        else:
+            print(f"    [跳过] 未启用交互特征")
+        
+        print("\n[步骤7] 高级特征工程（风险评分、价值评分）")
+        print("-" * 40)
+        
+        X_train_advanced = X_train_interactions
+        X_test_advanced = X_test_interactions
+        
+        if apply_advanced_features and FEATURE_ENGINEERING_AVAILABLE:
+            print(f"    [启用] 高级特征工程")
+            
+            self.advanced_feature_engineer = AdvancedFeatureEngineer(random_state=self.random_state)
+            self.advanced_feature_engineer.fit_advanced(X_train_interactions)
+            
+            X_train_advanced, new_feats_train = self.advanced_feature_engineer.transform_advanced(
+                X_train_interactions
+            )
+            X_test_advanced, new_feats_test = self.advanced_feature_engineer.transform_advanced(
+                X_test_interactions
+            )
+            
+            self._advanced_features = new_feats_train
+            print(f"\n    高级特征后训练集特征数: {X_train_advanced.shape[1]}")
+            print(f"    高级特征后测试集特征数: {X_test_advanced.shape[1]}")
+        elif apply_advanced_features and not FEATURE_ENGINEERING_AVAILABLE:
+            print(f"    [跳过] 高级特征工程不可用")
+        else:
+            print(f"    [跳过] 未启用高级特征工程")
+        
+        print("\n[步骤8] 连续变量分箱（只在训练集上学习分箱边界）")
         print("-" * 40)
         
         if apply_binning:
             actual_continuous = []
             if continuous_columns is not None:
-                actual_continuous = [col for col in continuous_columns if col in X_train_encoded.columns]
+                actual_continuous = [col for col in continuous_columns if col in X_train_advanced.columns]
                 print(f"    指定连续列: {actual_continuous}")
             else:
-                actual_continuous = X_train_encoded.select_dtypes(include=['int64', 'float64']).columns.tolist()
+                actual_continuous = X_train_advanced.select_dtypes(include=['int64', 'float64']).columns.tolist()
                 actual_continuous = [col for col in actual_continuous if col not in actual_categorical]
                 print(f"    自动检测连续列: {actual_continuous}")
             
             if actual_continuous:
-                self.fit_binning(X_train_encoded, actual_continuous, n_bins=n_bins, strategy=binning_strategy)
+                self.fit_binning(X_train_advanced, actual_continuous, n_bins=n_bins, strategy=binning_strategy)
                 
-                X_train_binned = self.transform_binning(X_train_encoded, actual_continuous)
-                X_test_binned = self.transform_binning(X_test_encoded, actual_continuous)
+                X_train_binned = self.transform_binning(X_train_advanced, actual_continuous)
+                X_test_binned = self.transform_binning(X_test_advanced, actual_continuous)
             else:
                 print(f"    未找到连续列，跳过分箱")
-                X_train_binned = X_train_encoded
-                X_test_binned = X_test_encoded
+                X_train_binned = X_train_advanced
+                X_test_binned = X_test_advanced
         else:
             print(f"    [跳过] 未启用分箱")
-            X_train_binned = X_train_encoded
-            X_test_binned = X_test_encoded
+            X_train_binned = X_train_advanced
+            X_test_binned = X_test_advanced
         
         print(f"\n    分箱后训练集特征数: {X_train_binned.shape[1]}")
         print(f"    分箱后测试集特征数: {X_test_binned.shape[1]}")
         
-        print("\n[步骤7] 特征标准化（只在训练集上拟合）")
+        print("\n[步骤9] 特征标准化（只在训练集上拟合）")
         print("-" * 40)
         
         self.fit_scaler(X_train_binned)
@@ -383,9 +454,10 @@ class DataPreprocessor:
         print(f"    ✓ 所有转换器(Encoder/Scaler/Binner)只在训练集上fit")
         print(f"    ✓ 测试集使用训练集fit的转换器进行transform")
         print(f"    ✓ 分箱边界只从训练集学习")
+        print(f"    ✓ 交互特征只在训练集上学习")
         print(f"    ✓ 类别不平衡处理只应用于训练集")
         
-        print("\n[步骤8] 处理训练集类别不平衡")
+        print("\n[步骤10] 处理训练集类别不平衡")
         print("-" * 40)
         X_train_resampled, y_train_resampled = self.handle_class_imbalance(
             X_train_scaled.values if hasattr(X_train_scaled, 'values') else X_train_scaled, 

@@ -133,7 +133,6 @@ class DataPreprocessor:
             
             elif method == 'onehot':
                 self.onehot_encoders[col] = OneHotEncoder(
-                    sparse=False, 
                     drop='first', 
                     handle_unknown='ignore',
                     sparse_output=False
@@ -413,14 +412,6 @@ class DataPreprocessor:
         print(f"        Undersample ratio: {under_ratio:.4f}")
         print(f"          - 欠采样后多数类: {expected_majority_after_under} (少数类保持 {expected_minority_after_smote})")
         print(f"        最终期望比值: {under_ratio:.4f}")
-        
-        if over_ratio > 1:
-            print(f"\n    [警告] SMOTE ratio 超过 1，修正为 0.9")
-            over_ratio = 0.9
-        
-        if under_ratio > 1:
-            print(f"\n    [警告] Undersample ratio 超过 1，修正为 0.95")
-            under_ratio = 0.95
         
         return over_ratio, under_ratio
     

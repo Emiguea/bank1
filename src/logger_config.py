@@ -93,27 +93,63 @@ class Logger:
         
         msg_str = str(msg)
         
-        sensitive_keywords = [
-            'customer', '客户', 'user', '用户', 'name', '姓名',
-            'id', '编号', 'account', '账号', 'card', '卡号',
-            'phone', '电话', 'email', '邮箱', 'address', '地址'
+        sensitive_column_patterns = [
+            'CustomerId', 'customer_id', 'customerid',
+            'RowNumber', 'row_number', 'rownumber',
+            'Surname', 'surname',
+            'CreditCard', 'credit_card', 'creditcard',
+            'AccountId', 'account_id', 'accountid',
+            'AccountNumber', 'account_number', 'accountnumber',
+            'UserId', 'user_id', 'userid',
+            'PhoneNumber', 'phone_number', 'phonenumber',
+            'Email', 'email',
+            'Address', 'address',
+            'Name', 'name',
+            '身份证', '手机号', '电话', '邮箱', '地址', '姓名'
         ]
         
-        for keyword in sensitive_keywords:
-            if keyword in msg_str.lower():
+        for pattern in sensitive_column_patterns:
+            if pattern in msg_str:
                 return "[敏感信息已过滤]"
         
         if '分布' in msg_str and ':' in msg_str:
-            parts = msg_str.split(':')
-            if len(parts) > 1:
+            import re
+            dict_pattern = r'\{[^{}]*\d+\s*:\s*\d+[^{}]*\}'
+            if re.search(dict_pattern, msg_str):
+                parts = msg_str.split(':')
+                if len(parts) > 1:
+                    try:
+                        dict_part = parts[-1].strip()
+                        if dict_part.startswith('{') and dict_part.endswith('}'):
+                            eval(dict_part)
+                            return parts[0] + ": [详细分布已过滤]"
+                    except:
+                        pass
+        
+        if '边界' in msg_str:
+            import re
+            list_pattern = r'\[[^\]]*\d+\.?\d*\s*,\s*\d+\.?\d*[^\]]*\]'
+            if re.search(list_pattern, msg_str):
+                return msg_str.split('[')[0] + "[详细边界已过滤]"
+        
+        if '{' in msg_str and '}' in msg_str:
+            import re
+            dict_pattern = r'\{[^{}]*\d+\s*:\s*\d+[^{}]*\}'
+            if re.search(dict_pattern, msg_str):
                 try:
-                    eval(parts[-1].strip())
-                    return parts[0] + ": [详细分布已过滤]"
+                    eval(re.search(dict_pattern, msg_str).group())
+                    return "[数据分布已过滤]"
                 except:
                     pass
         
-        if '边界' in msg_str and '[' in msg_str:
-            return msg_str.split('[')[0] + "[详细边界已过滤]"
+        if '[' in msg_str and ']' in msg_str:
+            import re
+            number_list_pattern = r'\[[^\]]*(-?\d+\.?\d*\s*,\s*)+-?\d+\.?\d*[^\]]*\]'
+            if re.search(number_list_pattern, msg_str):
+                match = re.search(number_list_pattern, msg_str)
+                list_str = match.group()
+                if '列' in msg_str or '边界' in msg_str or '分箱' in msg_str:
+                    return msg_str.replace(list_str, '[...已过滤...]')
         
         return msg_str
     

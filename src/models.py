@@ -6,6 +6,12 @@ from sklearn.neural_network import MLPClassifier
 from sklearn.model_selection import GridSearchCV, StratifiedKFold
 from sklearn.metrics import make_scorer, accuracy_score, precision_score, recall_score, f1_score, roc_auc_score
 
+try:
+    from logger_config import get_logger, Logger
+    LOGGER_AVAILABLE = True
+except ImportError:
+    LOGGER_AVAILABLE = False
+
 
 class ConfidenceLevel:
     VERY_HIGH = "非常高"
@@ -40,13 +46,42 @@ class ConfidenceLevel:
 
 
 class BaseModel:
-    def __init__(self, random_state=42):
+    def __init__(self, random_state=42, logger=None):
         self.random_state = random_state
         self.model = None
         self.best_params_ = None
         self.best_estimator_ = None
         self.classes_ = None
         self._is_fitted = False
+        
+        if LOGGER_AVAILABLE:
+            self._logger = logger if logger is not None else get_logger()
+        else:
+            self._logger = None
+    
+    def _log(self, level, msg, *args, **kwargs):
+        if self._logger is not None:
+            log_method = getattr(self._logger, level, None)
+            if log_method is not None:
+                log_method(msg, *args, **kwargs)
+        elif level in ['info', 'warning', 'error']:
+            indent = kwargs.get('indent', 4)
+            indent_str = " " * indent
+            if level == 'warning':
+                print(f"{indent_str}⚠️  {msg}")
+            elif level == 'error':
+                print(f"{indent_str}✗ {msg}")
+            else:
+                print(f"{indent_str}{msg}")
+    
+    def _log_section(self, title):
+        if self._logger is not None:
+            self._logger.section(title)
+        else:
+            line = "=" * 70
+            print(f"\n{line}")
+            print(title)
+            print(line)
     
     def fit(self, X, y):
         if self.model is None:
@@ -73,7 +108,7 @@ class BaseModel:
                     proba = np.column_stack([1 - proba, proba])
                 return proba
             except Exception as e:
-                print(f"    [警告] predict_proba 失败: {e}")
+                self._log('warning', f"predict_proba 失败: {e}")
         
         if hasattr(self.model, 'decision_function'):
             try:
@@ -86,7 +121,7 @@ class BaseModel:
                     proba = prob_pos / prob_pos.sum(axis=1, keepdims=True)
                 return np.clip(proba, 0, 1)
             except Exception as e:
-                print(f"    [警告] decision_function 失败: {e}")
+                self._log('warning', f"decision_function 失败: {e}")
         
         raise NotImplementedError("Model does not support probability prediction")
     
@@ -217,67 +252,63 @@ class BaseModel:
     def print_confidence_summary(self, X, threshold=0.5, max_examples=5):
         summary, df = self.get_confidence_summary(X, threshold)
         
-        print("\n" + "=" * 70)
-        print("预测置信度分析报告")
-        print("=" * 70)
+        self._log_section("预测置信度分析报告")
         
-        print(f"\n📊 总体情况:")
-        print(f"    总样本数: {summary['total_samples']}")
-        print(f"    使用阈值: {summary['threshold_used']} (概率超过此值视为流失)")
+        self._log('info', "📊 总体情况:")
+        self._log('info', f"总样本数: {summary['total_samples']}")
+        self._log('info', f"使用阈值: {summary['threshold_used']} (概率超过此值视为流失)")
         
-        print(f"\n📈 预测分布:")
-        print(f"    预测流失: {summary['predicted_churn']} 人 ({summary['churn_rate_predict']*100:.2f}%)")
-        print(f"    预测留存: {summary['predicted_stay']} 人 ({(1-summary['churn_rate_predict'])*100:.2f}%)")
+        self._log('info', "\n📈 预测分布:")
+        self._log('info', f"预测流失: {summary['predicted_churn']} 人 ({summary['churn_rate_predict']*100:.2f}%)")
+        self._log('info', f"预测留存: {summary['predicted_stay']} 人 ({(1-summary['churn_rate_predict'])*100:.2f}%)")
         
-        print(f"\n📉 置信度统计:")
+        self._log('info', "\n📉 置信度统计:")
         stats = summary['confidence_stats']
-        print(f"    平均置信度: {stats['mean']:.2f}%")
-        print(f"    置信度标准差: {stats['std']:.2f}%")
-        print(f"    最低置信度: {stats['min']:.2f}%")
-        print(f"    最高置信度: {stats['max']:.2f}%")
+        self._log('info', f"平均置信度: {stats['mean']:.2f}%")
+        self._log('info', f"置信度标准差: {stats['std']:.2f}%")
+        self._log('info', f"最低置信度: {stats['min']:.2f}%")
+        self._log('info', f"最高置信度: {stats['max']:.2f}%")
         
-        print(f"\n🎯 置信等级分布:")
+        self._log('info', "\n🎯 置信等级分布:")
         for level, count in sorted(summary['confidence_distribution'].items()):
             percentage = count / summary['total_samples'] * 100
-            print(f"    {level}: {count} 人 ({percentage:.2f}%)")
+            self._log('info', f"{level}: {count} 人 ({percentage:.2f}%)")
         
-        print(f"\n⭐ 高置信度预测:")
-        print(f"    高置信度流失: {summary['high_confidence_churn']} 人")
-        print(f"    高置信度留存: {summary['high_confidence_stay']} 人")
+        self._log('info', "\n⭐ 高置信度预测:")
+        self._log('info', f"高置信度流失: {summary['high_confidence_churn']} 人")
+        self._log('info', f"高置信度留存: {summary['high_confidence_stay']} 人")
         
-        print(f"\n⚠️  低置信度预测 (需要特别关注):")
-        print(f"    低置信度流失: {summary['low_confidence_churn']} 人")
-        print(f"    低置信度留存: {summary['low_confidence_stay']} 人")
+        self._log('info', "\n⚠️  低置信度预测 (需要特别关注):")
+        self._log('info', f"低置信度流失: {summary['low_confidence_churn']} 人")
+        self._log('info', f"低置信度留存: {summary['low_confidence_stay']} 人")
         
         if summary['examples_high_confidence_churn'] and max_examples > 0:
-            print(f"\n📋 高置信度流失客户示例 (前{min(max_examples, len(summary['examples_high_confidence_churn']))}人):")
+            self._log('info', f"\n📋 高置信度流失客户示例 (前{min(max_examples, len(summary['examples_high_confidence_churn']))}人):")
             for i, example in enumerate(summary['examples_high_confidence_churn'][:max_examples]):
-                print(f"\n    客户 {i+1}:")
-                print(f"        样本编号: {example['样本编号']}")
-                print(f"        预测结果: {example['预测结果']}")
-                print(f"        流失概率: {example['流失概率(%)']}%")
-                print(f"        留存概率: {example['留存概率(%)']}%")
-                print(f"        置信度: {example['置信度']}%")
-                print(f"        置信等级: {example['置信等级']}")
-                print(f"        说明: {example['置信说明']}")
+                self._log('info', f"\n客户 {i+1}:")
+                self._log('info', f"样本编号: {example['样本编号']}")
+                self._log('info', f"预测结果: {example['预测结果']}")
+                self._log('info', f"流失概率: {example['流失概率(%)']}%")
+                self._log('info', f"留存概率: {example['留存概率(%)']}%")
+                self._log('info', f"置信度: {example['置信度']}%")
+                self._log('info', f"置信等级: {example['置信等级']}")
+                self._log('info', f"说明: {example['置信说明']}")
         
         if summary['examples_low_confidence'] and max_examples > 0:
-            print(f"\n⚠️  低置信度预测示例 (前{min(max_examples, len(summary['examples_low_confidence']))}人):")
-            print(f"    建议：这些客户的预测结果不确定性较高，可能需要进一步分析或人工审核")
+            self._log('info', f"\n⚠️  低置信度预测示例 (前{min(max_examples, len(summary['examples_low_confidence']))}人):")
+            self._log('info', "建议：这些客户的预测结果不确定性较高，可能需要进一步分析或人工审核")
             for i, example in enumerate(summary['examples_low_confidence'][:max_examples]):
-                print(f"\n    客户 {i+1}:")
-                print(f"        样本编号: {example['样本编号']}")
-                print(f"        预测结果: {example['预测结果']}")
-                print(f"        流失概率: {example['流失概率(%)']}%")
-                print(f"        留存概率: {example['留存概率(%)']}%")
-                print(f"        置信度: {example['置信度']}%")
-                print(f"        置信等级: {example['置信等级']}")
-                print(f"        说明: {example['置信说明']}")
+                self._log('info', f"\n客户 {i+1}:")
+                self._log('info', f"样本编号: {example['样本编号']}")
+                self._log('info', f"预测结果: {example['预测结果']}")
+                self._log('info', f"流失概率: {example['流失概率(%)']}%")
+                self._log('info', f"留存概率: {example['留存概率(%)']}%")
+                self._log('info', f"置信度: {example['置信度']}%")
+                self._log('info', f"置信等级: {example['置信等级']}")
+                self._log('info', f"说明: {example['置信说明']}")
         
-        print("\n" + "=" * 70)
-        print("业务建议:")
-        print("=" * 70)
-        print(f"""
+        self._log_section("业务建议:")
+        self._log('info', f"""
 1. 高置信度流失客户:
    - 流失概率高且模型有信心 → 优先进行客户挽留
    - 建议：主动联系、提供优惠、改善服务
@@ -315,20 +346,20 @@ class BaseModel:
                 
                 if n_classes >= 2 and min_class_count >= 2:
                     cv = StratifiedKFold(n_splits=cv, shuffle=True, random_state=self.random_state)
-                    print(f"    [GridSearchCV] 使用 StratifiedKFold（分层抽样）")
+                    self._log('info', "[GridSearchCV] 使用 StratifiedKFold（分层抽样）")
                 else:
                     from sklearn.model_selection import KFold
-                    print(f"    [GridSearchCV] 不适合分层抽样，使用 KFold")
-                    print(f"        原因: 类别数={n_classes}, 最小类别样本数={min_class_count}")
+                    self._log('info', "[GridSearchCV] 不适合分层抽样，使用 KFold")
+                    self._log('info', f"原因: 类别数={n_classes}, 最小类别样本数={min_class_count}")
                     cv = KFold(n_splits=cv, shuffle=True, random_state=self.random_state)
             except Exception as e:
                 from sklearn.model_selection import KFold
-                print(f"    [GridSearchCV] 分层抽样失败，使用 KFold: {e}")
+                self._log('warning', f"[GridSearchCV] 分层抽样失败，使用 KFold: {e}")
                 cv = KFold(n_splits=cv, shuffle=True, random_state=self.random_state)
         else:
             from sklearn.model_selection import KFold
             cv = KFold(n_splits=cv, shuffle=True, random_state=self.random_state)
-            print(f"    [GridSearchCV] 使用 KFold（非分层抽样）")
+            self._log('info', "[GridSearchCV] 使用 KFold（非分层抽样）")
         
         grid = GridSearchCV(
             estimator=self.model,
@@ -350,8 +381,8 @@ class BaseModel:
 
 
 class DecisionTreeModel(BaseModel):
-    def __init__(self, random_state=42, **kwargs):
-        super().__init__(random_state=random_state)
+    def __init__(self, random_state=42, logger=None, **kwargs):
+        super().__init__(random_state=random_state, logger=logger)
         self.model = DecisionTreeClassifier(random_state=random_state, **kwargs)
         self.name = "Decision Tree"
     
@@ -366,8 +397,8 @@ class DecisionTreeModel(BaseModel):
 
 
 class SVMModel(BaseModel):
-    def __init__(self, random_state=42, **kwargs):
-        super().__init__(random_state=random_state)
+    def __init__(self, random_state=42, logger=None, **kwargs):
+        super().__init__(random_state=random_state, logger=logger)
         self.model = SVC(random_state=random_state, probability=True, **kwargs)
         self.name = "Support Vector Machine"
     
@@ -381,8 +412,8 @@ class SVMModel(BaseModel):
 
 
 class MLPModel(BaseModel):
-    def __init__(self, random_state=42, **kwargs):
-        super().__init__(random_state=random_state)
+    def __init__(self, random_state=42, logger=None, **kwargs):
+        super().__init__(random_state=random_state, logger=logger)
         self.model = MLPClassifier(random_state=random_state, early_stopping=True, **kwargs)
         self.name = "Multi-Layer Perceptron"
     
@@ -398,7 +429,7 @@ class MLPModel(BaseModel):
 
 class ModelFactory:
     @staticmethod
-    def create_model(model_type, random_state=42, **kwargs):
+    def create_model(model_type, random_state=42, logger=None, **kwargs):
         models = {
             'decision_tree': DecisionTreeModel,
             'dt': DecisionTreeModel,
@@ -410,14 +441,14 @@ class ModelFactory:
         
         model_type_lower = model_type.lower()
         if model_type_lower in models:
-            return models[model_type_lower](random_state=random_state, **kwargs)
+            return models[model_type_lower](random_state=random_state, logger=logger, **kwargs)
         else:
             raise ValueError(f"Unknown model type: {model_type}. Available types: {list(models.keys())}")
     
     @staticmethod
-    def create_all_models(random_state=42):
+    def create_all_models(random_state=42, logger=None):
         return [
-            DecisionTreeModel(random_state=random_state),
-            SVMModel(random_state=random_state),
-            MLPModel(random_state=random_state)
+            DecisionTreeModel(random_state=random_state, logger=logger),
+            SVMModel(random_state=random_state, logger=logger),
+            MLPModel(random_state=random_state, logger=logger)
         ]

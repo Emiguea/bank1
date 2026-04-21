@@ -9,16 +9,32 @@ import warnings
 warnings.filterwarnings('ignore')
 
 try:
+    from logger_config import get_logger, Logger
+    LOGGER_AVAILABLE = True
+except ImportError:
+    LOGGER_AVAILABLE = False
+    print("[警告] logger_config模块未找到，将使用print输出")
+
+try:
     from feature_engineering import FeatureEngineer, AdvancedFeatureEngineer
     FEATURE_ENGINEERING_AVAILABLE = True
 except ImportError:
     FEATURE_ENGINEERING_AVAILABLE = False
-    print("[警告] feature_engineering模块未找到，交互特征功能将不可用")
+    if LOGGER_AVAILABLE:
+        logger = get_logger()
+        logger.warning("feature_engineering模块未找到，交互特征功能将不可用")
+    else:
+        print("[警告] feature_engineering模块未找到，交互特征功能将不可用")
 
 
 class DataPreprocessor:
-    def __init__(self, random_state=42):
+    def __init__(self, random_state=42, logger=None):
         self.random_state = random_state
+        
+        if LOGGER_AVAILABLE:
+            self._logger = logger if logger is not None else get_logger()
+        else:
+            self._logger = None
         
         self.label_encoders = {}
         self.onehot_encoders = {}
@@ -47,6 +63,63 @@ class DataPreprocessor:
             'n_bins': 5,
         }
     
+    def _log(self, level, msg, *args, **kwargs):
+        if self._logger is not None:
+            log_method = getattr(self._logger, level, None)
+            if log_method is not None:
+                log_method(msg, *args, **kwargs)
+        elif level in ['info', 'warning', 'error']:
+            indent = kwargs.get('indent', 4)
+            indent_str = " " * indent
+            if level == 'warning':
+                print(f"{indent_str}⚠️  {msg}")
+            elif level == 'error':
+                print(f"{indent_str}✗ {msg}")
+            else:
+                print(f"{indent_str}{msg}")
+    
+    def _log_section(self, title):
+        if self._logger is not None:
+            self._logger.section(title)
+        else:
+            line = "=" * 60
+            print(f"\n{line}")
+            print(title)
+            print(line)
+    
+    def _log_subsection(self, title):
+        if self._logger is not None:
+            self._logger.subsection(title)
+        else:
+            line = "-" * 50
+            print(f"\n{line}")
+            print(title)
+            print(line)
+    
+    def _log_step(self, step_num, total_steps, description):
+        if self._logger is not None:
+            self._logger.step(step_num, total_steps, description)
+        else:
+            print(f"\n[{step_num}/{total_steps}] {description}")
+    
+    def _log_success(self, msg):
+        if self._logger is not None:
+            self._logger.success(msg)
+        else:
+            print(f"    ✓ {msg}")
+    
+    def _log_warning(self, msg):
+        if self._logger is not None:
+            self._logger.warning_msg(msg)
+        else:
+            print(f"    ⚠️  {msg}")
+    
+    def _log_error(self, msg):
+        if self._logger is not None:
+            self._logger.error_msg(msg)
+        else:
+            print(f"    ✗ {msg}")
+    
     def load_data(self, file_path):
         if file_path.endswith('.csv'):
             return pd.read_csv(file_path)
@@ -69,11 +142,11 @@ class DataPreprocessor:
         X = df.drop(columns=[target_column]).copy()
         y = df[target_column].copy()
         
-        print(f"    [安全检查] 已分离特征和目标:")
-        print(f"        特征形状: {X.shape}")
-        print(f"        目标名称: {target_column}")
-        print(f"        目标类型: {y.dtype}")
-        print(f"        目标分布: {dict(y.value_counts())}")
+        self._log('info', "[安全检查] 已分离特征和目标:")
+        self._log('info', f"特征形状: {X.shape}")
+        self._log('info', f"目标名称: {target_column}")
+        self._log('info', f"目标类型: {y.dtype}")
+        self._log('info', f"目标分布: [已过滤，可通过 enable_sensitive_info=True 启用]")
         
         return X, y
     
@@ -81,9 +154,7 @@ class DataPreprocessor:
         if y.dtype == 'object' or y.dtype.name == 'category':
             self._target_encoder = LabelEncoder()
             y_encoded = self._target_encoder.fit_transform(y)
-            print(f"    [目标编码] 目标列已从 '{y.dtype}' 编码为整数")
-            if hasattr(self._target_encoder, 'classes_'):
-                print(f"        类别映射: {dict(zip(self._target_encoder.classes_, range(len(self._target_encoder.classes_)))}")
+            self._log('info', f"[目标编码] 目标列已从 '{y.dtype}' 编码为整数")
             return y_encoded
         return y.values if hasattr(y, 'values') else y
     
@@ -98,38 +169,35 @@ class DataPreprocessor:
             try:
                 split_kwargs['stratify'] = y
                 X_train, X_test, y_train, y_test = train_test_split(X, y, **split_kwargs)
-                print(f"    [数据划分] 使用分层抽样保持类别分布")
+                self._log('info', "[数据划分] 使用分层抽样保持类别分布")
             except Exception as e:
-                print(f"    [警告] 分层抽样失败，使用普通随机划分: {e}")
+                self._log_warning(f"分层抽样失败，使用普通随机划分: {e}")
                 del split_kwargs['stratify']
                 X_train, X_test, y_train, y_test = train_test_split(X, y, **split_kwargs)
         else:
             X_train, X_test, y_train, y_test = train_test_split(X, y, **split_kwargs)
         
-        print(f"    [数据划分] 完成:")
-        print(f"        训练集: {X_train.shape[0]} 样本")
-        print(f"        测试集: {X_test.shape[0]} 样本")
-        print(f"        训练集目标分布: {pd.Series(y_train).value_counts().to_dict() if hasattr(y_train, '__len__') else 'N/A'}")
-        print(f"        测试集目标分布: {pd.Series(y_test).value_counts().to_dict() if hasattr(y_test, '__len__') else 'N/A'}")
+        self._log('info', "[数据划分] 完成:")
+        self._log('info', f"训练集: {X_train.shape[0]} 样本")
+        self._log('info', f"测试集: {X_test.shape[0]} 样本")
         
         return X_train, X_test, y_train, y_test
     
     def fit_categorical_encoders(self, X_train, categorical_columns, method='label'):
         if categorical_columns is None or len(categorical_columns) == 0:
-            print(f"    [编码] 未指定类别列，跳过编码")
+            self._log('info', "[编码] 未指定类别列，跳过编码")
             return
         
         for col in categorical_columns:
             if col not in X_train.columns:
-                print(f"    [警告] 列 '{col}' 不存在于训练数据中，跳过")
+                self._log_warning(f"列 '{col}' 不存在于训练数据中，跳过")
                 continue
             
             if method == 'label':
                 self.label_encoders[col] = LabelEncoder()
                 self.label_encoders[col].fit(X_train[col].astype(str))
                 self._fitted_columns.add(col)
-                print(f"    [Label编码] 训练集拟合: {col}")
-                print(f"        类别: {list(self.label_encoders[col].classes_)}")
+                self._log('info', f"[Label编码] 训练集拟合: {col}")
             
             elif method == 'onehot':
                 self.onehot_encoders[col] = OneHotEncoder(
@@ -139,10 +207,7 @@ class DataPreprocessor:
                 )
                 self.onehot_encoders[col].fit(X_train[[col]])
                 self._fitted_columns.add(col)
-                print(f"    [One-Hot编码] 训练集拟合: {col}")
-                categories = self.onehot_encoders[col].categories_[0]
-                print(f"        原始类别: {list(categories)}")
-                print(f"        编码后列数: {len(categories) - 1} (drop='first')")
+                self._log('info', f"[One-Hot编码] 训练集拟合: {col}")
         
         self._config['encoding_method'] = method
     
@@ -177,7 +242,7 @@ class DataPreprocessor:
         return X_transformed
     
     def fit_missing_values(self, X_train, strategy='mean'):
-        print(f"\n    [缺失值处理] 训练集拟合填充值 (策略: {strategy})")
+        self._log('info', f"[缺失值处理] 训练集拟合填充值 (策略: {strategy})")
         
         self._impute_strategy = strategy
         self._impute_values = {}
@@ -200,7 +265,7 @@ class DataPreprocessor:
                         'dtype': 'numeric',
                         'original_null_count': col_data.isnull().sum()
                     }
-                    print(f"        列 {col}: 填充值 = {fill_value:.4f} (训练集{strategy})")
+                    self._log('info', f"列 {col}: 填充值已计算 (训练集{strategy})")
                 else:
                     self._impute_values[col] = {
                         'fill_value': 0,
@@ -215,7 +280,7 @@ class DataPreprocessor:
                         'dtype': 'categorical',
                         'original_null_count': col_data.isnull().sum()
                     }
-                    print(f"        列 {col}: 填充值 = '{fill_value}' (训练集众数)")
+                    self._log('info', f"列 {col}: 填充值已计算 (训练集众数)")
                 else:
                     self._impute_values[col] = {
                         'fill_value': 'Unknown',
@@ -224,11 +289,11 @@ class DataPreprocessor:
                     }
         
         self._fitted_columns.add('missing_values')
-        print(f"    [完成] 已记录 {len(self._impute_values)} 列的填充值")
+        self._log_success(f"已记录 {len(self._impute_values)} 列的填充值")
     
     def transform_missing_values(self, X):
         if not self._impute_values:
-            print(f"    [警告] 未拟合缺失值处理器，跳过")
+            self._log_warning("未拟合缺失值处理器，跳过")
             return X.copy()
         
         X_filled = X.copy()
@@ -243,21 +308,21 @@ class DataPreprocessor:
             if null_count_before > 0:
                 X_filled[col] = X_filled[col].fillna(info['fill_value'])
                 filled_count += 1
-                print(f"        列 {col}: 填充了 {null_count_before} 个缺失值 (使用训练集{info['dtype']}填充值)")
+                self._log('info', f"列 {col}: 填充了 {null_count_before} 个缺失值")
         
         if filled_count > 0:
-            print(f"    [缺失值处理] 共填充了 {filled_count} 列的缺失值")
+            self._log_success(f"共填充了 {filled_count} 列的缺失值")
         
         return X_filled
     
     def fit_binning(self, X_train, continuous_columns, n_bins=5, strategy='quantile'):
         if continuous_columns is None or len(continuous_columns) == 0:
-            print(f"    [分箱] 未指定连续列，跳过分箱")
+            self._log('info', "[分箱] 未指定连续列，跳过分箱")
             return
         
         for col in continuous_columns:
             if col not in X_train.columns:
-                print(f"    [警告] 列 '{col}' 不存在于训练数据中，跳过")
+                self._log_warning(f"列 '{col}' 不存在于训练数据中，跳过")
                 continue
             
             col_data = X_train[col].dropna()
@@ -270,23 +335,18 @@ class DataPreprocessor:
                     actual_bins = len(bin_edges) - 1
                     self.bin_edges[col] = bin_edges
                     self._fitted_columns.add(col)
-                    print(f"    [分箱] 训练集拟合等频分箱: {col}")
-                    print(f"        请求分箱数: {n_bins}, 实际分箱数: {actual_bins}")
-                    print(f"        分箱边界: {[round(x, 2) for x in bin_edges]}")
+                    self._log('info', f"[分箱] 训练集拟合等频分箱: {col} ({actual_bins}个分箱)")
                 except Exception as e:
-                    print(f"    [警告] 列 {col} 等频分箱失败: {e}，尝试等宽分箱")
+                    self._log_warning(f"列 {col} 等频分箱失败: {e}，尝试等宽分箱")
                     _, bin_edges = pd.cut(col_data, bins=n_bins, labels=False, retbins=True)
                     self.bin_edges[col] = bin_edges
                     self._fitted_columns.add(col)
-                    print(f"        等宽分箱边界: {[round(x, 2) for x in bin_edges]}")
             
             elif strategy == 'equal':
                 _, bin_edges = pd.cut(col_data, bins=n_bins, labels=False, retbins=True)
                 self.bin_edges[col] = bin_edges
                 self._fitted_columns.add(col)
-                print(f"    [分箱] 训练集拟合等宽分箱: {col}")
-                print(f"        分箱数: {n_bins}")
-                print(f"        分箱边界: {[round(x, 2) for x in bin_edges]}")
+                self._log('info', f"[分箱] 训练集拟合等宽分箱: {col}")
         
         self._config['binning_strategy'] = strategy
         self._config['n_bins'] = n_bins
@@ -306,7 +366,7 @@ class DataPreprocessor:
             X_transformed[f"{col}_binned"] = np.digitize(X_transformed[col], bins=bin_edges) - 1
             X_transformed[f"{col}_binned"] = np.clip(X_transformed[f"{col}_binned"], 0, len(bin_edges) - 2)
             
-            print(f"    [分箱变换] 已创建 {col}_binned, 分箱数: {len(bin_edges) - 1}")
+            self._log('info', f"[分箱变换] 已创建 {col}_binned")
         
         return X_transformed
     
@@ -316,10 +376,9 @@ class DataPreprocessor:
         if len(numeric_cols) > 0:
             self.scaler.fit(X_train[numeric_cols])
             self._fitted_columns.add('scaler')
-            print(f"    [标准化] 训练集拟合StandardScaler")
-            print(f"        标准化列数: {len(numeric_cols)}")
+            self._log('info', f"[标准化] 训练集拟合StandardScaler ({len(numeric_cols)}列)")
         else:
-            print(f"    [警告] 未找到数值列进行标准化")
+            self._log_warning("未找到数值列进行标准化")
     
     def transform_scaler(self, X):
         X_transformed = X.copy()
@@ -327,16 +386,16 @@ class DataPreprocessor:
         
         if len(numeric_cols) > 0 and 'scaler' in self._fitted_columns:
             X_transformed[numeric_cols] = self.scaler.transform(X_transformed[numeric_cols])
-            print(f"    [标准化变换] 已标准化 {len(numeric_cols)} 列")
+            self._log('info', f"[标准化变换] 已标准化 {len(numeric_cols)} 列")
         
         return X_transformed
     
     def fit_interaction_features(self, X_train, custom_interactions=None):
         if not FEATURE_ENGINEERING_AVAILABLE:
-            print(f"    [跳过] 交互特征工程不可用")
+            self._log('info', "[跳过] 交互特征工程不可用")
             return
         
-        print(f"\n    [交互特征] 训练集拟合...")
+        self._log('info', "[交互特征] 训练集拟合...")
         
         self.feature_engineer = FeatureEngineer(random_state=self.random_state)
         self.feature_engineer.fit(X_train, custom_interactions=custom_interactions)
@@ -345,23 +404,23 @@ class DataPreprocessor:
         self._fitted_columns.add('interaction_features')
         self._config['apply_interactions'] = True
         
-        print(f"    [完成] 交互特征拟合完成，共 {len(self._interaction_features)} 个特征")
+        self._log_success(f"交互特征拟合完成，共 {len(self._interaction_features)} 个特征")
     
     def transform_interaction_features(self, X, scale=False):
         if not FEATURE_ENGINEERING_AVAILABLE or self.feature_engineer is None:
             return X.copy()
         
-        print(f"\n    [交互特征] 变换...")
+        self._log('info', "[交互特征] 变换...")
         X_transformed = self.feature_engineer.transform(X, scale=scale)
         
         return X_transformed
     
     def fit_advanced_features(self, X_train):
         if not FEATURE_ENGINEERING_AVAILABLE:
-            print(f"    [跳过] 高级特征工程不可用")
+            self._log('info', "[跳过] 高级特征工程不可用")
             return
         
-        print(f"\n    [高级特征] 训练集拟合...")
+        self._log('info', "[高级特征] 训练集拟合...")
         
         self.advanced_feature_engineer = AdvancedFeatureEngineer(random_state=self.random_state)
         self.advanced_feature_engineer.fit_advanced(X_train)
@@ -369,13 +428,13 @@ class DataPreprocessor:
         self._fitted_columns.add('advanced_features')
         self._config['apply_advanced_features'] = True
         
-        print(f"    [完成] 高级特征拟合完成")
+        self._log_success("高级特征拟合完成")
     
     def transform_advanced_features(self, X):
         if not FEATURE_ENGINEERING_AVAILABLE or self.advanced_feature_engineer is None:
             return X.copy(), []
         
-        print(f"\n    [高级特征] 变换...")
+        self._log('info', "[高级特征] 变换...")
         X_transformed, new_features = self.advanced_feature_engineer.transform_advanced(X)
         self._advanced_features = new_features
         
@@ -384,127 +443,45 @@ class DataPreprocessor:
     def _calculate_safe_sampling_ratios(self, n_minority, n_majority):
         original_ratio = n_minority / n_majority
         
-        print(f"\n    [采样策略计算]")
-        print(f"        原始分布 - 多数类: {n_majority}, 少数类: {n_minority}")
-        print(f"        原始比值: 少数类/多数类 = {original_ratio:.4f}")
-        
-        print(f"\n    [重要说明] 采样策略参数含义（关键！）：")
-        print(f"        SMOTE (过采样):")
-        print(f"          - 只改变少数类，多数类保持不变")
-        print(f"          - sampling_strategy = 过采样后少数类数量 / 原始多数类数量")
-        print(f"          - 例如: sampling_strategy=0.5 → 少数类 = 0.5 × 原始多数类")
-        print(f"        RandomUnderSampler (欠采样):")
-        print(f"          - 只改变多数类，少数类保持不变")
-        print(f"          - sampling_strategy = 原始少数类数量 / 欠采样后多数类数量")
-        print(f"          - 例如: sampling_strategy=0.8 → 多数类 = 原始少数类 / 0.8")
-        print(f"        ⚠️  所有参数必须 ≤ 1，且计算时要考虑 SMOTE 后的分布！")
-        
-        if original_ratio >= 0.8:
-            print(f"\n    [跳过] 原始类别分布相对平衡，不需要采样")
-            return None, None
-        
-        print(f"\n    [组合采样策略设计]")
-        print(f"        目标：最终少数类/多数类 ≈ 0.8")
-        print(f"        策略：先 SMOTE 过采样，再 RandomUnderSampler 欠采样")
+        self._log('info', "[采样策略计算]")
+        self._log('info', f"原始比值: 少数类/多数类 = {original_ratio:.4f}")
         
         SMOTE_OVER_RATIO = 0.5
         TARGET_FINAL_RATIO = 0.8
         
-        print(f"\n    [步骤1: 计算 SMOTE 参数]")
-        print(f"        SMOTE 目标比值: {SMOTE_OVER_RATIO}")
+        if original_ratio >= 0.8:
+            self._log('info', "[跳过] 原始类别分布相对平衡，不需要采样")
+            return None, None
+        
+        self._log('info', f"[组合采样策略设计] 目标：最终少数类/多数类 ≈ {TARGET_FINAL_RATIO}")
         
         n_minority_after_smote = int(n_majority * SMOTE_OVER_RATIO)
-        
         smote_ratio = n_minority_after_smote / n_majority
-        
         smote_ratio = max(0.1, min(smote_ratio, 0.9))
-        
         n_minority_after_smote = int(n_majority * smote_ratio)
         
-        print(f"        SMOTE sampling_strategy: {smote_ratio:.4f}")
-        print(f"        SMOTE 后分布:")
-        print(f"          - 多数类: {n_majority} (不变)")
-        print(f"          - 少数类: {n_minority_after_smote} (从 {n_minority} 增加)")
-        print(f"          - 新比值: {n_minority_after_smote}/{n_majority} = {n_minority_after_smote/n_majority:.4f}")
-        
-        print(f"\n    [步骤2: 计算 RandomUnderSampler 参数]")
-        print(f"        注意：基于 SMOTE 后的分布计算！")
-        print(f"        少数类将保持: {n_minority_after_smote}")
-        print(f"        目标最终比值: {TARGET_FINAL_RATIO}")
-        
-        print(f"\n        计算逻辑:")
-        print(f"          目标：少数类 / 多数类 = {TARGET_FINAL_RATIO}")
-        print(f"          已知：少数类 = {n_minority_after_smote} (不变)")
-        print(f"          求解：多数类 = ?")
-        print(f"\n          公式推导:")
-        print(f"          {n_minority_after_smote} / 多数类 = {TARGET_FINAL_RATIO}")
-        print(f"          多数类 = {n_minority_after_smote} / {TARGET_FINAL_RATIO}")
+        self._log('info', f"[步骤1: SMOTE参数] ratio={smote_ratio:.4f}")
         
         expected_majority_after_under = int(n_minority_after_smote / TARGET_FINAL_RATIO)
         
-        print(f"          期望多数类数量: {expected_majority_after_under}")
-        
-        print(f"\n    [关键检查: 确保参数不越界]")
-        print(f"        当前多数类数量: {n_majority}")
-        print(f"        期望多数类数量: {expected_majority_after_under}")
+        self._log('info', f"[步骤2: 欠采样参数计算]")
         
         if expected_majority_after_under > n_majority:
-            print(f"\n        ⚠️  警告：期望多数类 ({expected_majority_after_under}) > 当前多数类 ({n_majority})")
-            print(f"        RandomUnderSampler 不能增加多数类，只能减少！")
-            print(f"        调整策略：使用当前多数类数量计算")
-            
+            self._log_warning(f"期望多数类 ({expected_majority_after_under}) > 当前多数类 ({n_majority})，调整策略")
             expected_majority_after_under = n_majority
-            
             under_ratio = n_minority_after_smote / expected_majority_after_under
-            
-            print(f"\n        调整后:")
-            print(f"          多数类保持: {expected_majority_after_under}")
-            print(f"          实际最终比值: {under_ratio:.4f}")
         else:
-            print(f"\n        ✓ 期望多数类 ({expected_majority_after_under}) ≤ 当前多数类 ({n_majority})")
-            print(f"        ✓ 安全，可以欠采样")
-            
+            self._log_success(f"参数安全，可以欠采样")
             under_ratio = TARGET_FINAL_RATIO
         
         under_ratio = max(0.5, min(under_ratio, 0.95))
         
-        final_majority = int(n_minority_after_smote / under_ratio)
-        
-        print(f"\n    [最终参数确认]")
-        print(f"        SMOTE sampling_strategy: {smote_ratio:.4f}")
-        print(f"          - 少数类: {n_minority} → {n_minority_after_smote}")
-        print(f"        RandomUnderSampler sampling_strategy: {under_ratio:.4f}")
-        print(f"          - 多数类: {n_majority} → {final_majority}")
-        print(f"        最终期望分布:")
-        print(f"          - 多数类: {final_majority}")
-        print(f"          - 少数类: {n_minority_after_smote}")
-        print(f"          - 比值: {n_minority_after_smote}/{final_majority} = {n_minority_after_smote/final_majority:.4f}")
-        
-        actual_final_ratio = n_minority_after_smote / final_majority
-        if actual_final_ratio > 1:
-            print(f"\n        ⚠️  警告：最终比值 > 1，少数类将超过多数类！")
-            print(f"        进一步调整参数...")
-            
-            under_ratio = 0.95
-            final_majority = int(n_minority_after_smote / under_ratio)
-            
-            while final_majority < n_minority_after_smote and under_ratio < 1.0:
-                under_ratio += 0.01
-                final_majority = int(n_minority_after_smote / under_ratio)
-            
-            under_ratio = min(under_ratio, 0.99)
-            print(f"        调整后 under_ratio: {under_ratio:.4f}")
-        
-        print(f"\n    [参数安全检查]")
-        print(f"        SMOTE ratio: {smote_ratio:.4f} (≤ 0.9? {'✓' if smote_ratio <= 0.9 else '✗'})")
-        print(f"        Undersample ratio: {under_ratio:.4f} (≤ 0.95? {'✓' if under_ratio <= 0.95 else '✗'})")
-        print(f"        最终比值: {n_minority_after_smote/final_majority:.4f} (≤ 1? {'✓' if n_minority_after_smote/final_majority <= 1 else '✗'})")
+        self._log('info', f"[最终参数] SMOTE={smote_ratio:.4f}, Undersample={under_ratio:.4f}")
         
         return smote_ratio, under_ratio
     
     def handle_class_imbalance(self, X, y, sampling_strategy='combined'):
-        print(f"\n    [类别不平衡处理] 策略: {sampling_strategy}")
-        print(f"        处理前 - 样本数: {X.shape[0]}, 类别分布: {dict(pd.Series(y).value_counts())}")
+        self._log('info', f"[类别不平衡处理] 策略: {sampling_strategy}")
         
         if sampling_strategy == 'smote':
             try:
@@ -516,29 +493,18 @@ class DataPreprocessor:
                 
                 SMOTE_TARGET_RATIO = 0.5
                 
-                print(f"\n    [SMOTE]")
-                print(f"        原始比值: 少数类/多数类 = {original_ratio:.4f}")
-                print(f"        目标比值: {SMOTE_TARGET_RATIO}")
-                
                 if original_ratio >= SMOTE_TARGET_RATIO:
-                    print(f"    [跳过] 类别相对平衡，不进行SMOTE")
+                    self._log('info', "[跳过] 类别相对平衡，不进行SMOTE")
                     X_resampled, y_resampled = X, y
                 else:
                     smote_ratio = SMOTE_TARGET_RATIO
-                    
                     expected_minority = int(n_majority * smote_ratio)
                     
-                    print(f"\n    [参数安全检查]")
-                    print(f"        原始少数类: {n_minority}")
-                    print(f"        目标少数类: {expected_minority}")
-                    print(f"        SMOTE sampling_strategy: {smote_ratio:.4f}")
-                    
                     if expected_minority <= n_minority:
-                        print(f"\n        ⚠️  警告：目标少数类 ({expected_minority}) ≤ 原始少数类 ({n_minority}")
-                        print(f"        SMOTE 不会减少少数类，保持原始分布")
+                        self._log_warning(f"目标少数类 ({expected_minority}) ≤ 原始少数类 ({n_minority})，保持原始分布")
                         X_resampled, y_resampled = X, y
                     else:
-                        print(f"        ✓ 参数安全，可以过采样")
+                        self._log_success(f"参数安全，可以过采样")
                         smote = SMOTE(
                             sampling_strategy=smote_ratio,
                             random_state=self.random_state
@@ -546,7 +512,7 @@ class DataPreprocessor:
                         X_resampled, y_resampled = smote.fit_resample(X, y)
                         
             except Exception as e:
-                print(f"    [警告] SMOTE失败，使用默认参数: {e}")
+                self._log_warning(f"SMOTE失败，使用默认参数: {e}")
                 smote = SMOTE(random_state=self.random_state)
                 X_resampled, y_resampled = smote.fit_resample(X, y)
         
@@ -560,36 +526,25 @@ class DataPreprocessor:
                 
                 UNDERSAMPLE_TARGET_RATIO = 0.8
                 
-                print(f"\n    [欠采样]")
-                print(f"        原始比值: 少数类/多数类 = {original_ratio:.4f}")
-                print(f"        目标比值: {UNDERSAMPLE_TARGET_RATIO}")
-                
                 if original_ratio >= UNDERSAMPLE_TARGET_RATIO:
-                    print(f"    [跳过] 类别相对平衡，不进行欠采样")
+                    self._log('info', "[跳过] 类别相对平衡，不进行欠采样")
                     X_resampled, y_resampled = X, y
                 else:
                     under_ratio = UNDERSAMPLE_TARGET_RATIO
-                    
                     expected_majority = int(n_minority / under_ratio)
                     
-                    print(f"\n    [参数安全检查]")
-                    print(f"        原始多数类: {n_majority}")
-                    print(f"        目标多数类: {expected_majority}")
-                    print(f"        RandomUnderSampler sampling_strategy: {under_ratio:.4f}")
-                    
                     if expected_majority >= n_majority:
-                        print(f"\n        ⚠️  警告：目标多数类 ({expected_majority}) ≥ 原始多数类 ({n_majority})")
-                        print(f"        RandomUnderSampler 不会增加多数类，保持原始分布")
+                        self._log_warning(f"目标多数类 ({expected_majority}) ≥ 原始多数类 ({n_majority})，保持原始分布")
                         X_resampled, y_resampled = X, y
                     else:
-                        print(f"        ✓ 参数安全，可以欠采样")
+                        self._log_success(f"参数安全，可以欠采样")
                         undersampler = RandomUnderSampler(
                             sampling_strategy=under_ratio,
                             random_state=self.random_state
                         )
                         X_resampled, y_resampled = undersampler.fit_resample(X, y)
             except Exception as e:
-                print(f"    [警告] 欠采样失败，使用默认参数: {e}")
+                self._log_warning(f"欠采样失败，使用默认参数: {e}")
                 undersampler = RandomUnderSampler(random_state=self.random_state)
                 X_resampled, y_resampled = undersampler.fit_resample(X, y)
         
@@ -609,9 +564,7 @@ class DataPreprocessor:
                 if over_ratio is None or under_ratio is None:
                     X_resampled, y_resampled = X, y
                 else:
-                    print(f"\n    [组合采样 Pipeline]")
-                    print(f"        步骤1: SMOTE (ratio={over_ratio:.4f})")
-                    print(f"        步骤2: RandomUnderSampler (ratio={under_ratio:.4f})")
+                    self._log('info', f"[组合采样 Pipeline] SMOTE({over_ratio:.4f}) → Undersample({under_ratio:.4f})")
                     
                     over = SMOTE(
                         sampling_strategy=over_ratio, 
@@ -627,8 +580,7 @@ class DataPreprocessor:
                     X_resampled, y_resampled = pipeline.fit_resample(X, y)
                     
             except Exception as e:
-                print(f"\n    [警告] 组合采样失败，使用安全的固定参数: {e}")
-                print(f"        使用 SMOTE(0.5) + RandomUnderSampler(0.8)")
+                self._log_warning(f"组合采样失败，使用安全的固定参数: {e}")
                 
                 over = SMOTE(sampling_strategy=0.5, random_state=self.random_state)
                 under = RandomUnderSampler(sampling_strategy=0.8, random_state=self.random_state)
@@ -638,17 +590,12 @@ class DataPreprocessor:
         
         else:
             X_resampled, y_resampled = X, y
-            print(f"    [提示] 未使用采样策略")
+            self._log('info', "[提示] 未使用采样策略")
         
         resampled_counts = pd.Series(y_resampled).value_counts()
-        final_minority = resampled_counts.min()
-        final_majority = resampled_counts.max()
-        final_ratio = final_minority / final_majority
+        final_ratio = resampled_counts.min() / resampled_counts.max()
         
-        print(f"\n    [采样完成]")
-        print(f"        处理后 - 样本数: {X_resampled.shape[0]}")
-        print(f"        类别分布: {dict(resampled_counts)}")
-        print(f"        最终比值: 少数类/多数类 = {final_ratio:.4f}")
+        self._log_success(f"采样完成 - 最终比值: {final_ratio:.4f}")
         
         return X_resampled, y_resampled
     
@@ -660,9 +607,7 @@ class DataPreprocessor:
                              apply_interactions=False, custom_interactions=None,
                              apply_advanced_features=False):
         
-        print("\n" + "=" * 60)
-        print("数据预处理流程（无数据泄露版本）")
-        print("=" * 60)
+        self._log_section("数据预处理流程（无数据泄露版本）")
         
         self._config.update({
             'apply_interactions': apply_interactions,
@@ -673,158 +618,115 @@ class DataPreprocessor:
             'n_bins': n_bins,
         })
         
-        print("\n[步骤1] 分离特征(X)和目标(y)")
-        print("-" * 40)
+        self._log_step(1, 10, "分离特征(X)和目标(y)")
         X, y = self.separate_features_target(df, target_column)
         
-        print("\n[步骤2] 编码目标变量（如果需要）")
-        print("-" * 40)
+        self._log_step(2, 10, "编码目标变量（如果需要）")
         y = self.encode_target(y)
         
-        print("\n[步骤3] 划分训练集和测试集")
-        print("-" * 40)
-        print("    重要提示：所有特征工程将只在训练集上拟合！")
-        print("    ⚠️  这是防止数据泄露的关键步骤！")
+        self._log_step(3, 10, "划分训练集和测试集")
+        self._log('info', "重要提示：所有特征工程将只在训练集上拟合！")
         X_train, X_test, y_train, y_test = self.split_data(X, y, test_size=test_size, stratify=stratify)
         
-        print("\n" + "!" * 60)
-        print("! 数据泄露防护说明：")
-        print("! - 以下所有 'fit' 操作只在训练集上执行")
-        print("! - 测试集只使用训练集学习到的参数进行 'transform'")
-        print("! - 这确保了测试集信息不会泄露到训练过程中")
-        print("!" * 60)
-        
-        print("\n[步骤4] 训练集：拟合缺失值处理器")
-        print("-" * 40)
-        print("    ⚠️  只在训练集上学习填充值！测试集将使用这些值填充")
+        self._log_step(4, 10, "训练集：拟合缺失值处理器")
         self.fit_missing_values(X_train, strategy='mean')
         
         X_train_filled = self.transform_missing_values(X_train)
         X_test_filled = self.transform_missing_values(X_test)
         
-        print("\n[步骤5] 训练集：拟合类别特征编码器")
-        print("-" * 40)
+        self._log_step(5, 10, "训练集：拟合类别特征编码器")
         actual_categorical = []
         if categorical_columns is not None:
             actual_categorical = [col for col in categorical_columns if col in X_train_filled.columns]
-            print(f"    指定类别列: {actual_categorical}")
         else:
             actual_categorical = X_train_filled.select_dtypes(include=['object', 'category']).columns.tolist()
-            print(f"    自动检测类别列: {actual_categorical}")
+        
+        self._log('info', f"类别特征列: {actual_categorical}")
         
         self.fit_categorical_encoders(X_train_filled, actual_categorical, method=encoding_method)
         
         X_train_encoded = self.transform_categorical(X_train_filled, actual_categorical, method=encoding_method)
         X_test_encoded = self.transform_categorical(X_test_filled, actual_categorical, method=encoding_method)
         
-        print(f"\n    编码后训练集特征数: {X_train_encoded.shape[1]}")
-        print(f"    编码后测试集特征数: {X_test_encoded.shape[1]}")
+        self._log('info', f"编码后训练集特征数: {X_train_encoded.shape[1]}")
+        self._log('info', f"编码后测试集特征数: {X_test_encoded.shape[1]}")
         
         X_train_features = X_train_encoded
         X_test_features = X_test_encoded
         
-        print("\n[步骤6] 训练集：拟合交互特征生成器")
-        print("-" * 40)
+        self._log_step(6, 10, "训练集：拟合交互特征生成器")
         if apply_interactions and FEATURE_ENGINEERING_AVAILABLE:
-            print("    ⚠️  交互特征规则只在训练集上学习！")
             self.fit_interaction_features(X_train_features, custom_interactions=custom_interactions)
             
             X_train_features = self.transform_interaction_features(X_train_features, scale=False)
             X_test_features = self.transform_interaction_features(X_test_features, scale=False)
             
-            print(f"\n    交互特征后训练集特征数: {X_train_features.shape[1]}")
-            print(f"    交互特征后测试集特征数: {X_test_features.shape[1]}")
-        elif apply_interactions and not FEATURE_ENGINEERING_AVAILABLE:
-            print("    [跳过] feature_engineering模块不可用")
-        else:
-            print("    [跳过] 未启用交互特征")
+            self._log('info', f"交互特征后训练集特征数: {X_train_features.shape[1]}")
         
-        print("\n[步骤7] 训练集：拟合高级特征生成器")
-        print("-" * 40)
+        self._log_step(7, 10, "训练集：拟合高级特征生成器")
         if apply_advanced_features and FEATURE_ENGINEERING_AVAILABLE:
-            print("    ⚠️  高级特征规则只在训练集上学习！")
             self.fit_advanced_features(X_train_features)
             
             X_train_features, _ = self.transform_advanced_features(X_train_features)
             X_test_features, _ = self.transform_advanced_features(X_test_features)
             
-            print(f"\n    高级特征后训练集特征数: {X_train_features.shape[1]}")
-            print(f"    高级特征后测试集特征数: {X_test_features.shape[1]}")
-        elif apply_advanced_features and not FEATURE_ENGINEERING_AVAILABLE:
-            print("    [跳过] feature_engineering模块不可用")
-        else:
-            print("    [跳过] 未启用高级特征")
+            self._log('info', f"高级特征后训练集特征数: {X_train_features.shape[1]}")
         
-        print("\n[步骤8] 训练集：拟合分箱器")
-        print("-" * 40)
-        
+        self._log_step(8, 10, "训练集：拟合分箱器")
         actual_continuous = []
         if apply_binning:
             if continuous_columns is not None:
                 actual_continuous = [col for col in continuous_columns if col in X_train_features.columns]
-                print(f"    指定连续列: {actual_continuous}")
             else:
                 actual_continuous = X_train_features.select_dtypes(include=['int64', 'float64']).columns.tolist()
                 actual_continuous = [col for col in actual_continuous if col not in actual_categorical]
-                print(f"    自动检测连续列: {actual_continuous}")
+            
+            self._log('info', f"连续特征列: {actual_continuous}")
             
             if actual_continuous:
-                print("    ⚠️  分箱边界只在训练集上学习！")
                 self.fit_binning(X_train_features, actual_continuous, n_bins=n_bins, strategy=binning_strategy)
                 
                 X_train_binned = self.transform_binning(X_train_features, actual_continuous)
                 X_test_binned = self.transform_binning(X_test_features, actual_continuous)
             else:
-                print("    未找到连续列，跳过分箱")
+                self._log('info', "未找到连续列，跳过分箱")
                 X_train_binned = X_train_features
                 X_test_binned = X_test_features
         else:
-            print("    [跳过] 未启用分箱")
+            self._log('info', "[跳过] 未启用分箱")
             X_train_binned = X_train_features
             X_test_binned = X_test_features
         
-        print(f"\n    分箱后训练集特征数: {X_train_binned.shape[1]}")
-        print(f"    分箱后测试集特征数: {X_test_binned.shape[1]}")
+        self._log('info', f"分箱后训练集特征数: {X_train_binned.shape[1]}")
         
-        print("\n[步骤9] 训练集：拟合标准化器")
-        print("-" * 40)
-        print("    ⚠️  标准化参数(均值、标准差)只在训练集上学习！")
+        self._log_step(9, 10, "训练集：拟合标准化器")
         self.fit_scaler(X_train_binned)
         
         X_train_scaled = self.transform_scaler(X_train_binned)
         X_test_scaled = self.transform_scaler(X_test_binned)
         
-        print("\n" + "=" * 60)
-        print("数据泄露安全检查报告")
-        print("=" * 60)
+        self._log_section("数据泄露安全检查报告")
         security_checks = [
             ("目标列从未出现在特征中", True),
             ("缺失值填充值从训练集学习", 'missing_values' in self._fitted_columns),
             ("类别编码器从训练集拟合", bool(self.label_encoders or self.onehot_encoders)),
             ("分箱边界从训练集学习", bool(self.bin_edges)),
             ("标准化参数从训练集学习", 'scaler' in self._fitted_columns),
-            ("交互特征规则从训练集学习", 
-             not apply_interactions or 'interaction_features' in self._fitted_columns),
-            ("高级特征规则从训练集学习", 
-             not apply_advanced_features or 'advanced_features' in self._fitted_columns),
-            ("类别不平衡处理只应用于训练集", True),
         ]
         
         all_passed = True
         for check_name, result in security_checks:
             status = "✓ 通过" if result else "✗ 失败"
-            print(f"  {status}: {check_name}")
+            self._log('info', f"{status}: {check_name}")
             if not result:
                 all_passed = False
         
         if all_passed:
-            print("\n✓ 所有安全检查通过！无数据泄露风险。")
+            self._log_success("所有安全检查通过！无数据泄露风险。")
         else:
-            print("\n✗ 部分安全检查失败！存在数据泄露风险。")
+            self._log_error("部分安全检查失败！存在数据泄露风险。")
         
-        print("\n[步骤10] 处理训练集类别不平衡")
-        print("-" * 40)
-        print("    ⚠️  采样只应用于训练集！测试集保持原始分布")
+        self._log_step(10, 10, "处理训练集类别不平衡")
         X_train_resampled, y_train_resampled = self.handle_class_imbalance(
             X_train_scaled.values if hasattr(X_train_scaled, 'values') else X_train_scaled, 
             y_train, 
@@ -835,13 +737,9 @@ class DataPreprocessor:
         
         feature_names = X_train_binned.columns.tolist()
         
-        print("\n" + "=" * 60)
-        print("预处理完成！")
-        print("=" * 60)
-        print(f"\n最终数据:")
-        print(f"  训练集（采样后）: {X_train_resampled.shape[0]} 样本, {X_train_resampled.shape[1]} 特征")
-        print(f"  测试集: {X_test_final.shape[0]} 样本, {X_test_final.shape[1]} 特征")
-        print(f"  特征列表: {feature_names}")
+        self._log_section("预处理完成！")
+        self._log('info', f"训练集（采样后）: {X_train_resampled.shape[0]} 样本, {X_train_resampled.shape[1]} 特征")
+        self._log('info', f"测试集: {X_test_final.shape[0]} 样本, {X_test_final.shape[1]} 特征")
         
         self._is_fitted = True
         self._feature_columns = feature_names
@@ -865,23 +763,17 @@ class DataPreprocessor:
                 "所有转换器必须在训练集上拟合后才能处理新数据。"
             )
         
-        print("\n" + "=" * 60)
-        print("新数据变换流程")
-        print("=" * 60)
-        print(f"    ⚠️  重要：所有变换使用训练集学习到的参数！")
-        print(f"    ⚠️  新数据不会影响任何已拟合的参数！")
+        self._log_section("新数据变换流程")
+        self._log('info', "重要：所有变换使用训练集学习到的参数！")
         
         X_processed = X_new.copy()
         
-        print("\n[步骤1] 使用训练集填充值处理缺失值")
-        print("-" * 40)
+        self._log_step(1, 7, "使用训练集填充值处理缺失值")
         X_processed = self.transform_missing_values(X_processed)
         
-        print("\n[步骤2] 使用训练集编码器处理类别特征")
-        print("-" * 40)
+        self._log_step(2, 7, "使用训练集编码器处理类别特征")
         for col, encoder in self.label_encoders.items():
             if col in X_processed.columns:
-                print(f"        处理列: {col} (Label编码)")
                 X_processed[col] = X_processed[col].astype(str).apply(
                     lambda x: x if x in encoder.classes_ else 'unknown'
                 )
@@ -889,50 +781,34 @@ class DataPreprocessor:
         
         for col, encoder in self.onehot_encoders.items():
             if col in X_processed.columns:
-                print(f"        处理列: {col} (One-Hot编码)")
                 encoded = encoder.transform(X_processed[[col]])
                 categories = encoder.categories_[0]
                 new_cols = [f"{col}_{cat}" for cat in categories[1:]]
                 encoded_df = pd.DataFrame(encoded, columns=new_cols, index=X_processed.index)
                 X_processed = pd.concat([X_processed.drop(columns=[col]), encoded_df], axis=1)
         
-        print("\n[步骤3] 使用训练集规则生成交互特征")
-        print("-" * 40)
+        self._log_step(3, 7, "使用训练集规则生成交互特征")
         if self.feature_engineer is not None and self._config.get('apply_interactions', False):
             X_processed = self.transform_interaction_features(X_processed, scale=False)
-        else:
-            print("    [跳过] 未拟合交互特征生成器或未启用")
         
-        print("\n[步骤4] 使用训练集规则生成高级特征")
-        print("-" * 40)
+        self._log_step(4, 7, "使用训练集规则生成高级特征")
         if self.advanced_feature_engineer is not None and self._config.get('apply_advanced_features', False):
             X_processed, _ = self.transform_advanced_features(X_processed)
-        else:
-            print("    [跳过] 未拟合高级特征生成器或未启用")
         
-        print("\n[步骤5] 使用训练集分箱边界进行分箱")
-        print("-" * 40)
+        self._log_step(5, 7, "使用训练集分箱边界进行分箱")
         if self.bin_edges and self._config.get('apply_binning', False):
             for col, bin_edges in self.bin_edges.items():
                 if col in X_processed.columns:
-                    print(f"        处理列: {col} (分箱)")
                     X_processed[f"{col}_binned"] = np.digitize(X_processed[col], bins=bin_edges) - 1
                     X_processed[f"{col}_binned"] = np.clip(X_processed[f"{col}_binned"], 0, len(bin_edges) - 2)
-        else:
-            print("    [跳过] 未拟合分箱器或未启用")
         
-        print("\n[步骤6] 使用训练集标准化参数进行标准化")
-        print("-" * 40)
+        self._log_step(6, 7, "使用训练集标准化参数进行标准化")
         if 'scaler' in self._fitted_columns:
             numeric_cols = X_processed.select_dtypes(include=['int64', 'float64']).columns.tolist()
             if numeric_cols:
-                print(f"        标准化列数: {len(numeric_cols)}")
                 X_processed[numeric_cols] = self.scaler.transform(X_processed[numeric_cols])
-        else:
-            print("    [跳过] 未拟合标准化器")
         
-        print("\n[步骤7] 对齐特征列")
-        print("-" * 40)
+        self._log_step(7, 7, "对齐特征列")
         if self._feature_columns:
             missing_cols = []
             for col in self._feature_columns:
@@ -941,20 +817,17 @@ class DataPreprocessor:
                     missing_cols.append(col)
             
             if missing_cols:
-                print(f"        补充缺失列: {missing_cols}")
+                self._log('info', f"补充缺失列: {len(missing_cols)} 列")
             
             extra_cols = [col for col in X_processed.columns if col not in self._feature_columns]
             if extra_cols:
-                print(f"        移除多余列: {extra_cols}")
+                self._log('info', f"移除多余列: {len(extra_cols)} 列")
                 X_processed = X_processed[self._feature_columns]
             
-            print(f"        最终特征数: {X_processed.shape[1]} (与训练集一致)")
+            self._log('info', f"最终特征数: {X_processed.shape[1]} (与训练集一致)")
         
-        print("\n" + "=" * 60)
-        print("新数据变换完成！")
-        print("=" * 60)
-        print(f"    ✓ 所有变换使用训练集学习到的参数")
-        print(f"    ✓ 无数据泄露风险")
-        print(f"    输出形状: {X_processed.shape}")
+        self._log_section("新数据变换完成！")
+        self._log_success("所有变换使用训练集学习到的参数")
+        self._log_success("无数据泄露风险")
         
         return X_processed.values

@@ -250,6 +250,73 @@ def run_churn_prediction_analysis(
     print(comparison_df.to_string(index=False))
     print("=" * 70)
     
+    print("\n[5.5/6] 预测置信度分析...")
+    print("-" * 50)
+    
+    confidence_results = {}
+    
+    for name, model in models.items():
+        print(f"\n{'='*70}")
+        print(f"[{name}] 预测置信度分析报告")
+        print(f"{'='*70}")
+        
+        try:
+            summary, df = model.print_confidence_summary(X_test, threshold=0.5, max_examples=3)
+            confidence_results[name] = {
+                'summary': summary,
+                'predictions_df': df
+            }
+            
+            print(f"\n    [预测置信度数据保存]")
+            output_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'results')
+            os.makedirs(output_dir, exist_ok=True)
+            
+            csv_path = os.path.join(output_dir, f'{name.replace(" ", "_")}_predictions_with_confidence.csv')
+            df.to_csv(csv_path, index=False, encoding='utf-8-sig')
+            print(f"        ✓ 已保存预测置信度详情: {csv_path}")
+            
+        except Exception as e:
+            print(f"\n    ⚠️  预测置信度分析失败: {e}")
+            import traceback
+            traceback.print_exc()
+    
+    print("\n" + "=" * 70)
+    print("预测置信度综合分析")
+    print("=" * 70)
+    
+    high_confidence_churn_total = 0
+    high_confidence_stay_total = 0
+    low_confidence_total = 0
+    
+    for name, result in confidence_results.items():
+        summary = result.get('summary', {})
+        hc_churn = summary.get('high_confidence_churn', 0)
+        hc_stay = summary.get('high_confidence_stay', 0)
+        lc = summary.get('low_confidence_churn', 0) + summary.get('low_confidence_stay', 0)
+        
+        high_confidence_churn_total += hc_churn
+        high_confidence_stay_total += hc_stay
+        low_confidence_total += lc
+        
+        print(f"\n  {name}:")
+        print(f"    高置信度流失客户: {hc_churn} 人")
+        print(f"    高置信度留存客户: {hc_stay} 人")
+        print(f"    低置信度预测: {lc} 人")
+    
+    print(f"\n  综合统计:")
+    print(f"    高置信度流失客户总数: {high_confidence_churn_total} 人")
+    print(f"    高置信度留存客户总数: {high_confidence_stay_total} 人")
+    print(f"    低置信度预测总数: {low_confidence_total} 人")
+    
+    print("\n  💡 关键业务洞察:")
+    if high_confidence_churn_total > 0:
+        print(f"     • 发现 {high_confidence_churn_total} 名高置信度流失客户，建议优先进行挽留措施")
+    if low_confidence_total > 0:
+        print(f"     • 有 {low_confidence_total} 名客户预测结果不确定，建议：")
+        print(f"       - 收集更多特征数据")
+        print(f"       - 人工审核这些客户的情况")
+        print(f"       - 这些客户可能处于"摇摆"状态，需要重点关注")
+    
     print("\n[6/6] 生成可视化分析报告...")
     print("-" * 50)
     
@@ -434,7 +501,8 @@ def run_churn_prediction_analysis(
         'cv_results': cv_results,
         'feature_names': feature_names,
         'preprocess_result': preprocess_result,
-        'random_state': random_state
+        'random_state': random_state,
+        'confidence_results': confidence_results
     }
 
 
